@@ -207,7 +207,7 @@ fun FullscreenPlayer(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = trackLoading,
                         enter = fadeIn(tween(100)),
                         exit = fadeOut(tween(220))
