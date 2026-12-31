@@ -9,9 +9,11 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.media3.common.MediaItem
@@ -21,8 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -69,24 +69,13 @@ fun clock(ms: Long): String {
 object Library {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     @Volatile private var playsCache: ConcurrentHashMap<String, Int>? = null
-
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences("moon_library", Context.MODE_PRIVATE)
+    private val thumbCache = LruCache<String, ImageBitmap>(120)
+    private val thumbMissing = ConcurrentHashMap.newKeySet<String>()
+    private val tagCache = LruCache<String, AudioTags>(64)
 
     fun load(ctx: Context): List<Song> = try {
-        val arr = JSONArray(prefs(ctx).getString("songs", "[]"))
-        List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            Song(
-                o.getString("uri"),
-                o.optString("title", "Unknown track"),
-                o.optString("artist", "Unknown artist"),
-                o.optString("album", ""),
-                o.optLong("dur", 0L),
-                o.optBoolean("fav", false),
-                o.optString("path", ""),
-            )
-        }
-    } catch (_: Exception) {
+        MoonDb.get(ctx).getAllSongs()
+    } catch (_: Throwable) {
         emptyList()
     }
 
@@ -94,15 +83,10 @@ object Library {
         val app = ctx.applicationContext
         val snapshot = songs.toList()
         ioScope.launch {
-            val arr = JSONArray()
-            snapshot.forEach {
-                arr.put(
-                    JSONObject()
-                        .put("uri", it.uri).put("title", it.title).put("artist", it.artist)
-                        .put("album", it.album).put("dur", it.durationMs).put("fav", it.fav).put("path", it.path)
-                )
+            try {
+                MoonDb.get(app).replaceSongs(snapshot)
+            } catch (_: Throwable) {
             }
-            prefs(app).edit().putString("songs", arr.toString()).apply()
         }
     }
 
@@ -156,6 +140,37 @@ object Library {
         return Song(uri.toString(), t, a, album ?: "", dur, false, resolvedPath)
     }
 
+    /** Cached 64x64 embedded cover thumbnail for song rows. */
+    fun thumb(ctx: Context, uri: String): ImageBitmap? {
+        thumbCache.get(uri)?.let { return it }
+        if (uri in thumbMissing) return null
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(ctx, Uri.parse(uri))
+            val raw = r.embeddedPicture ?: run {
+                thumbMissing.add(uri)
+                return null
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 128) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: run {
+                    thumbMissing.add(uri)
+                    return null
+                }
+            val scaled = Bitmap.createScaledBitmap(bmp, 64, 64, true).asImageBitmap()
+            thumbCache.put(uri, scaled)
+            scaled
+        } catch (_: Throwable) {
+            thumbMissing.add(uri)
+            null
+        } finally {
+            try { r.release() } catch (_: Exception) {}
+        }
+    }
+
     fun art(ctx: Context, uri: String): ByteArray? {
         val r = MediaMetadataRetriever()
         return try {
@@ -181,15 +196,68 @@ object Library {
         }
     }
 
+    /** Reads ReplayGain + embedded USLT/SYLT/Vorbis lyrics in Rust via lofty (cached). */
+    fun readAudioTags(ctx: Context, uri: String): AudioTags {
+        tagCache.get(uri)?.let { return it }
+        val parsed = try {
+            ctx.contentResolver.openInputStream(Uri.parse(uri))?.use { ins ->
+                val maxRead = 512 * 1024
+                val buf = ByteArray(16 * 1024)
+                val out = ByteArrayOutputStream()
+                var total = 0
+                while (total < maxRead) {
+                    val n = ins.read(buf, 0, minOf(buf.size, maxRead - total))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                }
+                MoonCore.extractAudioTags(out.toByteArray())
+            } ?: AudioTags()
+        } catch (_: Throwable) {
+            AudioTags()
+        }
+        tagCache.put(uri, parsed)
+        return parsed
+    }
+
     private fun lyricFile(ctx: Context, uri: String): File {
         val dir = File(ctx.filesDir, "lyrics")
         dir.mkdirs()
         return File(dir, MoonCore.lyricKey(uri) + ".lrc")
     }
 
-    fun loadLyrics(ctx: Context, uri: String): List<LyricLine> {
+    /** Loads user-picked .lrc, then auto-discovers sidecar <song>.lrc, then embedded USLT/SYLT tags. */
+    fun loadLyrics(ctx: Context, uri: String, songPath: String = ""): List<LyricLine> {
         val f = lyricFile(ctx, uri)
-        return if (f.exists()) parseLrc(f.readText()) else emptyList()
+        if (f.exists()) {
+            val parsed = parseLrc(f.readText())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        if (songPath.isNotBlank()) {
+            val base = songPath.substringBeforeLast('.')
+            val candidates = buildList {
+                if (base.startsWith("/")) {
+                    add(File("$base.lrc"))
+                } else {
+                    val root = Environment.getExternalStorageDirectory()
+                    add(File(root, "$base.lrc"))
+                }
+            }
+            for (cand in candidates) {
+                try {
+                    if (cand.exists() && cand.canRead()) {
+                        val parsed = parseLrc(cand.readText())
+                        if (parsed.isNotEmpty()) return parsed
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val embedded = readAudioTags(ctx, uri).lyrics
+        if (!embedded.isNullOrBlank()) {
+            return parseLrc(embedded)
+        }
+        return emptyList()
     }
 
     fun saveLyrics(ctx: Context, uri: String, text: String) = lyricFile(ctx, uri).writeText(text)
@@ -259,30 +327,28 @@ object Library {
     }
 
     fun loadHidden(ctx: Context): Set<String> = try {
-        val arr = JSONArray(prefs(ctx).getString("hidden", "[]"))
-        List(arr.length()) { arr.getString(it) }.toSet()
-    } catch (_: Exception) {
+        MoonDb.get(ctx).getHidden()
+    } catch (_: Throwable) {
         emptySet()
     }
 
     fun saveHiddenAsync(ctx: Context, hidden: Set<String>) {
         val app = ctx.applicationContext
-        val list = hidden.toList()
+        val snapshot = hidden.toSet()
         ioScope.launch {
-            prefs(app).edit().putString("hidden", JSONArray(list).toString()).apply()
+            try { MoonDb.get(app).replaceHidden(snapshot) } catch (_: Throwable) {}
         }
     }
 
     fun dominantColor(bmp: Bitmap): Int = MoonCore.dominantColor(bmp)
 
-    // ----- play counts (in-memory cache + async IO flush) -----
+    // ----- play counts (in-memory cache + SQLite write-through) -----
     fun loadPlays(ctx: Context): Map<String, Int> {
         playsCache?.let { return HashMap(it) }
         val map = ConcurrentHashMap<String, Int>()
         try {
-            val o = JSONObject(prefs(ctx).getString("plays", "{}"))
-            o.keys().forEach { k -> map[k] = o.getInt(k) }
-        } catch (_: Exception) {
+            map.putAll(MoonDb.get(ctx).getPlays())
+        } catch (_: Throwable) {
         }
         playsCache = map
         return HashMap(map)
@@ -294,12 +360,10 @@ object Library {
             loadPlays(app).forEach { (k, v) -> it[k] = v }
             playsCache = it
         }
-        map[uri] = (map[uri] ?: 0) + 1
-        val snapshot = HashMap(map)
+        val next = (map[uri] ?: 0) + 1
+        map[uri] = next
         ioScope.launch {
-            val o = JSONObject()
-            for ((k, v) in snapshot) o.put(k, v)
-            prefs(app).edit().putString("plays", o.toString()).apply()
+            try { MoonDb.get(app).upsertPlay(uri, next) } catch (_: Throwable) {}
         }
     }
 
@@ -309,13 +373,7 @@ object Library {
         val uris = queue.map { it.uri }
         val cur = queue.getOrNull(index)
         ioScope.launch {
-            val ed = prefs(app).edit()
-                .putString("last_queue", JSONArray(uris).toString())
-                .putInt("last_queue_idx", index)
-            if (cur != null) {
-                ed.putString("last_title", cur.title).putString("last_artist", cur.artist)
-            }
-            ed.apply()
+            try { MoonDb.get(app).saveLastQueue(uris, index, cur?.title, cur?.artist) } catch (_: Throwable) {}
         }
     }
 
@@ -324,29 +382,27 @@ object Library {
         val title = item?.mediaMetadata?.title?.toString()
         val artist = item?.mediaMetadata?.artist?.toString()
         ioScope.launch {
-            val ed = prefs(app).edit().putInt("last_queue_idx", index)
-            if (title != null) ed.putString("last_title", title)
-            if (artist != null) ed.putString("last_artist", artist)
-            ed.apply()
+            try { MoonDb.get(app).saveLastIndex(index, title, artist) } catch (_: Throwable) {}
         }
     }
 
     fun loadLastQueue(ctx: Context): Pair<List<Song>, Int> {
         val all = load(ctx).associateBy { it.uri }
-        val uris = try {
-            val arr = JSONArray(prefs(ctx).getString("last_queue", "[]"))
-            List(arr.length()) { arr.getString(it) }
-        } catch (_: Exception) {
-            emptyList()
+        val (uris, idx) = try {
+            MoonDb.get(ctx).getLastQueueUris()
+        } catch (_: Throwable) {
+            emptyList<String>() to 0
         }
-        val songs = uris.mapNotNull { all[it] }
-        val idx = prefs(ctx).getInt("last_queue_idx", 0)
-        return songs to idx
+        return uris.mapNotNull { all[it] } to idx
     }
 
     fun loadLastTrackInfo(ctx: Context): Pair<String?, String?> {
-        val sp = prefs(ctx)
-        return sp.getString("last_title", null) to sp.getString("last_artist", null)
+        return try {
+            val db = MoonDb.get(ctx)
+            db.getMeta("last_title") to db.getMeta("last_artist")
+        } catch (_: Throwable) {
+            null to null
+        }
     }
 
     // ----- custom wallpaper -----
@@ -432,13 +488,8 @@ object Library {
 
     // ----- playlists -----
     fun loadPlaylists(ctx: Context): List<Playlist> = try {
-        val arr = JSONArray(prefs(ctx).getString("playlists", "[]"))
-        List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            val u = o.optJSONArray("uris") ?: JSONArray()
-            Playlist(o.getString("id"), o.optString("name", "Playlist"), List(u.length()) { j -> u.getString(j) })
-        }
-    } catch (_: Exception) {
+        MoonDb.get(ctx).getPlaylists()
+    } catch (_: Throwable) {
         emptyList()
     }
 
@@ -446,21 +497,14 @@ object Library {
         val app = ctx.applicationContext
         val snapshot = list.toList()
         ioScope.launch {
-            val arr = JSONArray()
-            snapshot.forEach { pl ->
-                val u = JSONArray()
-                pl.uris.forEach { u.put(it) }
-                arr.put(JSONObject().put("id", pl.id).put("name", pl.name).put("uris", u))
-            }
-            prefs(app).edit().putString("playlists", arr.toString()).apply()
+            try { MoonDb.get(app).replacePlaylists(snapshot) } catch (_: Throwable) {}
         }
     }
 
     // ----- music folders -----
     fun loadFolders(ctx: Context): List<String> = try {
-        val arr = JSONArray(prefs(ctx).getString("folders", "[]"))
-        List(arr.length()) { arr.getString(it) }
-    } catch (_: Exception) {
+        MoonDb.get(ctx).getFolders()
+    } catch (_: Throwable) {
         emptyList()
     }
 
@@ -468,7 +512,7 @@ object Library {
         val app = ctx.applicationContext
         val snapshot = list.toList()
         ioScope.launch {
-            prefs(app).edit().putString("folders", JSONArray(snapshot).toString()).apply()
+            try { MoonDb.get(app).replaceFolders(snapshot) } catch (_: Throwable) {}
         }
     }
 

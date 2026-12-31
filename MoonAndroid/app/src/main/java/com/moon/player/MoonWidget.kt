@@ -96,7 +96,7 @@ class MoonWidget : AppWidgetProvider() {
             v.setImageViewResource(R.id.w_play, if (p?.isPlaying == true) R.drawable.ic_w_pause else R.drawable.ic_w_play)
 
             val sp = ctx.getSharedPreferences("moon_settings", Context.MODE_PRIVATE)
-            val accent = THEMES[sp.getInt("palette", 3).coerceIn(0, THEMES.lastIndex)].accent.toArgb()
+            val accent = THEMES[sp.getInt("palette", 0).coerceIn(0, THEMES.lastIndex)].accent.toArgb()
             v.setInt(R.id.w_play, "setColorFilter", accent)
 
             var artSet = false

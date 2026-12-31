@@ -2,19 +2,34 @@ package com.moon.player
 
 import android.net.Uri
 import android.os.SystemClock
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -23,17 +38,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 private fun folderLabel(f: String): String = Uri.parse(f).lastPathSegment ?: f
 
@@ -55,7 +79,7 @@ fun SettingsSheet(
     SheetBody {
         Text("Settings", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Chip("Customize appearance…", false, pal, onCustomize)
-        Text("Themes, wallpaper, glass, shadows and the visualizer have their own window, so a stray touch can't change them.", color = pal.muted, fontSize = 12.sp)
+        Text("Themes, motion & custom wallpaper, glass, shadows and visualizer.", color = pal.muted, fontSize = 12.sp)
         CollapsibleSection("AUDIO-REACTIVE VISUALIZER", pal) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("On", s.reactive == 1, pal) { onReactive(true) }
@@ -105,39 +129,202 @@ fun SettingsSheet(
         CollapsibleSection("HOME-SCREEN WIDGET", pal) {
             Text("Long-press an empty spot on your home screen, open Widgets and add Moon.", color = pal.muted, fontSize = 13.sp)
         }
-        Text("Moon 2.9 (Rust core)", color = pal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        Text("Moon 3.0 (Rust core · SQLite)", color = pal.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun VerticalEqBandSlider(
+    freqLabel: String,
+    db: Float,
+    pal: Palette,
+    onChange: (Float) -> Unit,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val sign = if (db > 0.05f) "+" else ""
+        Text("${sign}${db.roundToInt()}", color = pal.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Box(
+            Modifier
+                .width(44.dp)
+                .height(112.dp)
+                .pointerInput(freqLabel) {
+                    detectTapGestures { offset ->
+                        val frac = 1f - (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
+                        onChange((frac * 20f - 10f).coerceIn(-10f, 10f))
+                    }
+                }
+                .pointerInput(freqLabel) {
+                    detectVerticalDragGestures { change, _ ->
+                        change.consume()
+                        val frac = 1f - (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                        onChange((frac * 20f - 10f).coerceIn(-10f, 10f))
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(Modifier.width(24.dp).height(104.dp)) {
+                val trackW = 5.dp.toPx()
+                val cx = size.width / 2f
+                val pad = 8.dp.toPx()
+                val usableH = size.height - pad * 2
+                val norm = ((db + 10f) / 20f).coerceIn(0f, 1f)
+                val thumbY = pad + (1f - norm) * usableH
+                val midY = pad + usableH / 2f
+
+                // Track background
+                drawRoundRect(
+                    color = pal.muted.copy(alpha = 0.28f),
+                    topLeft = Offset(cx - trackW / 2f, pad),
+                    size = Size(trackW, usableH),
+                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                )
+                // Active fill from 0 dB center to thumb
+                val topY = minOf(midY, thumbY)
+                val fillH = kotlin.math.abs(thumbY - midY).coerceAtLeast(2f)
+                drawRoundRect(
+                    brush = Brush.verticalGradient(listOf(pal.accent, pal.comp1)),
+                    topLeft = Offset(cx - trackW / 2f, topY),
+                    size = Size(trackW, fillH),
+                    cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
+                )
+                // Thumb
+                drawCircle(pal.accent, radius = 7.dp.toPx(), center = Offset(cx, thumbY))
+                drawCircle(pal.onAccent, radius = 2.5.dp.toPx(), center = Offset(cx, thumbY))
+            }
+        }
+        Text(freqLabel, color = pal.muted, fontSize = 10.sp)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SoundSheet(s: AppSettings, pal: Palette, ui: PlayerUi, player: ExoPlayer) {
+fun SoundSheet(
+    s: AppSettings,
+    pal: Palette,
+    ui: PlayerUi,
+    player: ExoPlayer,
+    trackReplayGainDb: Float? = null,
+) {
+    var booster by remember { mutableFloatStateOf(s.loudness.toFloat()) }
     var bass by remember { mutableFloatStateOf(s.bass.toFloat()) }
+    var virt by remember { mutableFloatStateOf(s.virtualizer.toFloat()) }
     var fade by remember { mutableFloatStateOf(s.fadeSec.toFloat()) }
     val sliderColors = SliderDefaults.colors(
         thumbColor = pal.accent, activeTrackColor = pal.accent, inactiveTrackColor = pal.muted.copy(alpha = .3f)
     )
+    val bandLabels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+
+    fun pushEffects(
+        preset: Int = s.eqPreset,
+        b: Int = s.bass,
+        v: Int = s.virtualizer,
+        l: Int = s.loudness,
+        custom: List<Float> = s.customEq,
+        rg: Boolean = s.replayGain == 1,
+    ) {
+        PlayerHolder.setEffects(preset, b, v, l, custom, rg)
+    }
+
     SheetBody {
-        Text("Sound", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Label("EQUALIZER PRESET", pal)
+        Text("Sound & Volume Booster", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+
+        val boostPct = (booster / 10f).roundToInt()
+        val boostDb = booster / 100f
+        Label("VOLUME BOOSTER  +${boostPct}% (+${"%.1f".format(boostDb)} dB)", pal)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EQ_PRESETS.forEachIndexed { i, p ->
-                Chip(p.name, s.eqPreset == i, pal) {
-                    s.update("eq", i)
-                    PlayerHolder.setEffects(i, s.bass)
+            listOf(0 to "Off", 500 to "+50%", 1000 to "+100%", 1500 to "+150%", 2000 to "MAX").forEach { (mb, lbl) ->
+                Chip(lbl, s.loudness == mb, pal) {
+                    booster = mb.toFloat()
+                    s.update("loudness", mb)
+                    pushEffects(l = mb)
                 }
             }
         }
+        Slider(
+            value = booster,
+            onValueChange = {
+                booster = it
+                s.update("loudness", it.toInt())
+                pushEffects(l = it.toInt())
+            },
+            valueRange = 0f..2000f,
+            colors = sliderColors
+        )
+        Text("Boosts speaker & headphone output via Android LoudnessEnhancer. Keep moderate to avoid clipping.", color = pal.muted, fontSize = 11.sp)
+
+        Label("EQUALIZER PRESET", pal)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Custom", s.eqPreset == -1, pal) {
+                s.update("eq", -1)
+                pushEffects(preset = -1)
+            }
+            EQ_PRESETS.forEachIndexed { i, p ->
+                Chip(p.name, s.eqPreset == i, pal) {
+                    s.update("eq", i)
+                    pushEffects(preset = i)
+                }
+            }
+        }
+
+        val activeBands = if (s.eqPreset < 0) s.customEq else EQ_PRESETS[s.eqPreset.coerceIn(0, EQ_PRESETS.lastIndex)].gains.toList()
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(pal.panel)
+                .border(0.5.dp, Color.White.copy(alpha = if (pal.light) 0.5f else 0.12f), RoundedCornerShape(16.dp))
+                .padding(vertical = 10.dp, horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            bandLabels.forEachIndexed { i, lbl ->
+                VerticalEqBandSlider(lbl, activeBands.getOrElse(i) { 0f }, pal) { newDb ->
+                    if (s.eqPreset >= 0) {
+                        // Seed all 5 custom bands from current preset before adjusting
+                        val seed = EQ_PRESETS[s.eqPreset.coerceIn(0, EQ_PRESETS.lastIndex)].gains
+                        seed.forEachIndexed { bi, v -> s.updateCustomEq(bi, if (bi == i) newDb else v) }
+                    } else {
+                        s.updateCustomEq(i, newDb)
+                    }
+                    pushEffects(preset = -1, custom = s.customEq)
+                }
+            }
+        }
+
         Label("BASS BOOST  ${(bass / 10).toInt()}%", pal)
         Slider(
             value = bass, onValueChange = { bass = it },
             onValueChangeFinished = {
                 s.update("bass", bass.toInt())
-                PlayerHolder.setEffects(s.eqPreset, bass.toInt())
+                pushEffects(b = bass.toInt())
             },
             valueRange = 0f..1000f, colors = sliderColors
         )
-        Label("FADE BETWEEN SONGS  ${if (fade.toInt() == 0) "Off" else "${fade.toInt()}s"}", pal)
+
+        Label("3D VIRTUALIZER  ${(virt / 10).toInt()}%", pal)
+        Slider(
+            value = virt, onValueChange = { virt = it },
+            onValueChangeFinished = {
+                s.update("virtualizer", virt.toInt())
+                pushEffects(v = virt.toInt())
+            },
+            valueRange = 0f..1000f, colors = sliderColors
+        )
+
+        val rgInfo = trackReplayGainDb?.let { "  (${if (it > 0) "+" else ""}${"%.1f".format(it)} dB)" } ?: ""
+        Label("REPLAYGAIN NORMALIZATION$rgInfo", pal)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("On", s.replayGain == 1, pal) {
+                s.update("replaygain", 1)
+                pushEffects(rg = true)
+            }
+            Chip("Off", s.replayGain == 0, pal) {
+                s.update("replaygain", 0)
+                pushEffects(rg = false)
+            }
+        }
+
+        Label("OVERLAPPING CROSSFADE  ${if (fade.toInt() == 0) "Off (Gapless)" else "${fade.toInt()}s"}", pal)
         Slider(
             value = fade, onValueChange = { fade = it },
             onValueChangeFinished = {
@@ -146,6 +333,8 @@ fun SoundSheet(s: AppSettings, pal: Palette, ui: PlayerUi, player: ExoPlayer) {
             },
             valueRange = 0f..10f, steps = 9, colors = sliderColors
         )
+        Text("0s uses native gapless playback. 1–10s overlaps tracks with Dual-ExoPlayer equal-power crossfade.", color = pal.muted, fontSize = 11.sp)
+
         Label("PLAYBACK SPEED", pal)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { sp ->
@@ -155,7 +344,86 @@ fun SoundSheet(s: AppSettings, pal: Palette, ui: PlayerUi, player: ExoPlayer) {
                 }
             }
         }
-        Text("Equalizer and bass boost depend on your phone's audio hardware.", color = pal.muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+fun QueueSheet(
+    player: ExoPlayer,
+    currentMediaId: String?,
+    playing: Boolean,
+    pal: Palette,
+    onJump: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+) {
+    var version by remember { mutableIntStateOf(0) }
+    val count = remember(version, player.mediaItemCount) { player.mediaItemCount }
+    val items = remember(version, count, currentMediaId) {
+        List(count) { idx -> player.getMediaItemAt(idx) }
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Up Next", color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("${items.size} tracks", color = pal.muted, fontSize = 12.sp)
+        }
+        if (items.isEmpty()) {
+            Text("Queue is empty. Tap any song to start playing.", color = pal.muted, fontSize = 13.sp)
+        } else {
+            LazyColumn(
+                Modifier.fillMaxWidth().height(380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(items) { idx, mi ->
+                    val isCur = mi.mediaId == currentMediaId && idx == player.currentMediaItemIndex
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isCur) pal.accent.copy(alpha = 0.18f) else pal.panel)
+                            .border(
+                                width = if (isCur) 1.dp else 0.5.dp,
+                                color = if (isCur) pal.accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable { onJump(idx) }
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isCur) {
+                            MiniEqBars(playing, pal.accent, Modifier.padding(end = 10.dp))
+                        } else {
+                            Text("${idx + 1}", color = pal.muted, fontSize = 12.sp, modifier = Modifier.width(24.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                mi.mediaMetadata.title?.toString() ?: "Unknown track",
+                                color = if (isCur) pal.accent else pal.text,
+                                fontSize = 14.sp,
+                                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                mi.mediaMetadata.artist?.toString() ?: "",
+                                color = pal.muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = {
+                            onRemove(idx)
+                            version += 1
+                        }) {
+                            Icon(Icons.Default.Close, null, tint = pal.muted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -210,7 +478,7 @@ fun LyricsSheet(
         if (!hasSong) {
             Text("Play a song first, then add its .lrc lyrics file.", color = pal.muted)
         } else if (lyrics.isEmpty()) {
-            Text("No lyrics for this song yet. Pick a .lrc file (synced) or a .txt file (plain).", color = pal.muted)
+            Text("No sidecar .lrc or embedded lyrics found. Pick a .lrc (synced) or .txt file.", color = pal.muted)
             Button(onClick = onLoad, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent)) {
                 Text("Load lyrics file")
             }

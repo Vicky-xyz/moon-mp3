@@ -12,12 +12,18 @@ const EQ_CURVES: [[f32; 5]; 10] = [
     [3.0, 2.0, 0.0, 2.0, 3.0],     // Classical
 ];
 
-/// Linearly interpolates a 5-band preset to `num_bands` hardware bands in millibels.
-pub fn interpolate_eq(preset_idx: usize, num_bands: usize, min_mb: i32, max_mb: i32) -> Vec<i32> {
+/// Linearly interpolates a 5-band curve to `num_bands` hardware bands in millibels.
+pub fn interpolate_custom_eq(curve: &[f32], num_bands: usize, min_mb: i32, max_mb: i32) -> Vec<i32> {
     if num_bands == 0 {
         return Vec::new();
     }
-    let curve = &EQ_CURVES[preset_idx.min(EQ_CURVES.len() - 1)];
+    if curve.is_empty() {
+        return vec![0; num_bands];
+    }
+    if curve.len() == 1 {
+        let mb = ((curve[0] * 100.0) as i32).clamp(min_mb, max_mb);
+        return vec![mb; num_bands];
+    }
     let mut out = Vec::with_capacity(num_bands);
     for b in 0..num_bands {
         let t = if num_bands <= 1 {
@@ -31,6 +37,12 @@ pub fn interpolate_eq(preset_idx: usize, num_bands: usize, min_mb: i32, max_mb: 
         out.push(mb);
     }
     out
+}
+
+/// Linearly interpolates a 5-band preset to `num_bands` hardware bands in millibels.
+pub fn interpolate_eq(preset_idx: usize, num_bands: usize, min_mb: i32, max_mb: i32) -> Vec<i32> {
+    let curve = &EQ_CURVES[preset_idx.min(EQ_CURVES.len() - 1)];
+    interpolate_custom_eq(curve, num_bands, min_mb, max_mb)
 }
 
 /// Computes 32 log-spaced FFT magnitude bars with peak-hold decay.
@@ -99,6 +111,12 @@ mod tests {
     fn eq_clamps_to_hardware_range() {
         let bands = interpolate_eq(1, 5, -1500, 1500);
         assert_eq!(bands, vec![600, 400, 0, 0, 0]);
+    }
+
+    #[test]
+    fn custom_eq_interpolates() {
+        let bands = interpolate_custom_eq(&[6.0, 0.0, -3.0, 2.0, 5.0], 5, -1500, 1500);
+        assert_eq!(bands, vec![600, 0, -300, 200, 500]);
     }
 
     #[test]

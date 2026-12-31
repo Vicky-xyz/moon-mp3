@@ -37,6 +37,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,17 +68,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
-import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette as PaletteIcon
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
@@ -120,6 +119,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -127,8 +127,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -157,7 +160,14 @@ class MainActivity : ComponentActivity() {
             player.setPlaybackSpeed(settings.speed)
         }
         PlayerHolder.fadeMs = settings.fadeSec * 1000L
-        PlayerHolder.setEffects(settings.eqPreset, settings.bass)
+        PlayerHolder.setEffects(
+            preset = settings.eqPreset,
+            bass = settings.bass,
+            virtualizer = settings.virtualizer,
+            loudnessMb = settings.loudness,
+            customEq = settings.customEq,
+            replayGainOn = settings.replayGain == 1,
+        )
         if (settings.reactive == 1 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) PlayerHolder.setVisualizer(true)
@@ -194,14 +204,16 @@ class PlayerUi(private val p: ExoPlayer) : Player.Listener {
     fun dispose() { p.removeListener(this) }
 }
 
-private enum class Sheet { None, Settings, Sound, Sleep, Lyrics }
+private enum class Sheet { None, Settings, Sound, Sleep, Lyrics, Queue }
 
 private fun folderOf(s: Song): String = s.path.substringBeforeLast('/', "")
 
+@Suppress("DEPRECATION")
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun MoonApp(settings: AppSettings, player: ExoPlayer) {
     val ctx = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var view by remember { mutableStateOf("all") }
     var songColor by remember { mutableStateOf<Color?>(null) }
@@ -223,6 +235,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
 
     var songs by remember { mutableStateOf(Library.load(ctx)) }
     var query by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var playlists by remember { mutableStateOf(Library.loadPlaylists(ctx)) }
     var nameDialog by remember { mutableStateOf<String?>(null) }
     var nameText by remember { mutableStateOf("") }
@@ -246,7 +259,9 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
     var drag by remember { mutableStateOf<Float?>(null) }
     var art by remember { mutableStateOf<ImageBitmap?>(null) }
     var lyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
+    var trackReplayGainDb by remember { mutableStateOf<Float?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    val coverSwipeX = remember { Animatable(0f) }
 
     val ui = remember { PlayerUi(player) }
     DisposableEffect(Unit) { onDispose { ui.dispose() } }
@@ -282,6 +297,24 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
         }.sortedBy { it.second.lowercase() }
     }
 
+    val showSearchBar = searchOpen || query.isNotEmpty()
+    val headerCount = 6 + (if (showSearchBar) 1 else 0) + (if (folderList.isNotEmpty()) 1 else 0)
+    val alphaIndex = remember(visible, settings.sort) {
+        val map = LinkedHashMap<Char, Int>()
+        visible.forEachIndexed { idx, sg ->
+            val keyStr = when (settings.sort) {
+                2 -> sg.artist
+                4 -> sg.album.ifBlank { sg.title }
+                5 -> folderOf(sg).substringAfterLast('/').ifBlank { sg.title }
+                else -> sg.title
+            }
+            val bucket = MoonCore.alphaBucket(keyStr, skipArticles = settings.sort != 5)
+            if (bucket !in map) map[bucket] = idx
+        }
+        map
+    }
+    val jumperLetters = remember(alphaIndex) { alphaIndex.keys.toList() }
+
     LaunchedEffect(player, ui.playing) {
         pos = player.currentPosition.coerceAtLeast(0)
         dur = player.duration.takeIf { it > 0 } ?: 0L
@@ -295,8 +328,16 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
     LaunchedEffect(current?.uri) {
         art = null
         lyrics = emptyList()
-        val s = current ?: run { songColor = null; return@LaunchedEffect }
-        lyrics = withContext(Dispatchers.IO) { Library.loadLyrics(ctx, s.uri) }
+        trackReplayGainDb = null
+        val s = current ?: run {
+            songColor = null
+            PlayerHolder.setTrackReplayGain(null)
+            return@LaunchedEffect
+        }
+        val tags = withContext(Dispatchers.IO) { Library.readAudioTags(ctx, s.uri) }
+        trackReplayGainDb = tags.replayGainDb
+        PlayerHolder.setTrackReplayGain(tags.replayGainDb)
+        lyrics = withContext(Dispatchers.IO) { Library.loadLyrics(ctx, s.uri, s.path) }
         val bytes = withContext(Dispatchers.IO) { Library.art(ctx, s.uri) } ?: run { songColor = null; return@LaunchedEffect }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         art = decoded?.asImageBitmap()
@@ -320,6 +361,11 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
         Library.savePlaylistsAsync(ctx, list)
     }
 
+    fun showToast(msg: String) {
+        toast = msg
+        toastOn = true
+    }
+
     fun scanFolders(list: List<Uri>) {
         if (list.isEmpty()) return
         scope.launch {
@@ -337,6 +383,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
 
     fun startQueue(queue: List<Song>, index: Int) {
         if (queue.isEmpty()) return
+        PlayerHolder.cancelCrossfade()
         val safeIdx = index.coerceIn(0, queue.lastIndex)
         player.setMediaItems(queue.map { it.toMediaItem() }, safeIdx, 0L)
         player.prepare()
@@ -569,25 +616,20 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
         peak.animateTo(0f, tween(900, easing = Motion.EaseOut))
     }
     LaunchedEffect(ui.ended) {
-        if (ui.ended) {
-            toast = "That's the end of the queue  ·  tap play to start again"
-            toastOn = true
-        }
+        if (ui.ended) showToast("That's the end of the queue  ·  tap play to start again")
     }
     LaunchedEffect(PlayerHolder.sleepEnded) {
-        if (PlayerHolder.sleepEnded > 0) {
-            toast = "Sleep well  ·  timer finished"
-            toastOn = true
-        }
+        if (PlayerHolder.sleepEnded > 0) showToast("Sleep well  ·  timer finished")
     }
     LaunchedEffect(toastOn) {
         if (toastOn) {
-            delay(4500)
+            delay(3500)
             toastOn = false
         }
     }
     val showMini by remember { derivedStateOf { listState.firstVisibleItemIndex >= 2 } }
     val activeLine = remember(pos, lyrics) { lyrics.indexOfLast { it.timeMs in 0..pos } }
+    val soundActive = settings.loudness > 0 || settings.eqPreset != 0 || settings.bass > 0 || settings.virtualizer > 0
 
     MaterialTheme(colorScheme = if (pal.light) lightColorScheme() else darkColorScheme()) {
         Box(
@@ -595,7 +637,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                 drawRect(Brush.verticalGradient(listOf(lerp(pal.top, pal.bg, scrollShade.value), pal.bg, pal.bg)))
             }
         ) {
-            WallpaperLayer(settings, pal, wallImage, art)
+            WallpaperLayer(settings, pal, wallImage, art, animate = !customizing && cropSource == null)
             val glow = if (ui.playing) {
                 val transition = rememberInfiniteTransition(label = "ambient")
                 val g by transition.animateFloat(
@@ -621,6 +663,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 100.dp + navBottom),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Header item 0
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -635,6 +678,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                     }
                 }
 
+                // Header item 1: Now Playing Card
                 item {
                     GlassCard(pal, Modifier.fillMaxWidth()) {
                         Column(
@@ -642,7 +686,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     VinylIcon(
                                         pal.accent, pal.text,
@@ -651,31 +695,78 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                                     Spacer(Modifier.width(8.dp))
                                     Text("NOW PLAYING", color = pal.muted, fontSize = 11.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
                                 }
-                                if (ui.speed != 1f) Text("${ui.speed}x", color = pal.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Box(
-                                Modifier.graphicsLayer {
-                                    val p = arc.value
-                                    val e = MotionConfig.spec.exaggeration.coerceAtMost(1.6f)
-                                    translationX = (1f - p) * 110.dp.toPx() * e
-                                    translationY = -kotlin.math.sin(Math.PI.toFloat() * (1f - p).coerceIn(0f, 1f)) * 36.dp.toPx() * e
-                                    rotationZ = (1f - p) * 14f * e
-                                    alpha = p.coerceIn(0f, 1f)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (settings.loudness > 0) {
+                                        Text(
+                                            "BOOST +${settings.loudness / 10}%",
+                                            color = pal.accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(pal.accent.copy(alpha = 0.16f))
+                                                .clickable { sheet = Sheet.Sound }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (ui.speed != 1f) Text("${ui.speed}x", color = pal.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
+                            }
+                            val swipeThreshPx = with(density) { 72.dp.toPx() }
+                            Box(
+                                Modifier
+                                    .pointerInput(player) {
+                                        detectHorizontalDragGestures(
+                                            onDragEnd = {
+                                                scope.launch {
+                                                    val dx = coverSwipeX.value
+                                                    if (dx < -swipeThreshPx && player.mediaItemCount > 0) {
+                                                        PlayerHolder.cancelCrossfade()
+                                                        player.seekToNext()
+                                                    } else if (dx > swipeThreshPx && player.mediaItemCount > 0) {
+                                                        PlayerHolder.cancelCrossfade()
+                                                        player.seekToPrevious()
+                                                    }
+                                                    coverSwipeX.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium))
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch { coverSwipeX.animateTo(0f, spring()) }
+                                            },
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                scope.launch {
+                                                    coverSwipeX.snapTo((coverSwipeX.value + dragAmount).coerceIn(-swipeThreshPx * 1.6f, swipeThreshPx * 1.6f))
+                                                }
+                                            }
+                                        )
+                                    }
+                                    .graphicsLayer {
+                                        val p = arc.value
+                                        val e = MotionConfig.spec.exaggeration.coerceAtMost(1.6f)
+                                        translationX = (1f - p) * 110.dp.toPx() * e + coverSwipeX.value * 0.45f
+                                        translationY = -kotlin.math.sin(Math.PI.toFloat() * (1f - p).coerceIn(0f, 1f)) * 36.dp.toPx() * e
+                                        rotationZ = (1f - p) * 14f * e + (coverSwipeX.value / swipeThreshPx) * 5f
+                                        alpha = p.coerceIn(0f, 1f)
+                                    }
                             ) {
                                 Box(
-                                    Modifier.size(190.dp).clip(RoundedCornerShape(32.dp))
-                                        .background(Brush.linearGradient(listOf(pal.accent.copy(alpha = .85f), Color(0xFF594D9D), Color(0xFF23263E)))),
+                                    Modifier
+                                        .size(190.dp)
+                                        .clip(RoundedCornerShape(32.dp))
+                                        .background(Brush.linearGradient(listOf(pal.accent.copy(alpha = .85f), Color(0xFF594D9D), Color(0xFF23263E))))
+                                        .clickable { sheet = Sheet.Lyrics },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val a = art
                                     if (a != null) {
                                         Image(a, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                                     } else {
-                                        Icon(Icons.Default.GraphicEq, null, tint = Color.White.copy(alpha = .18f), modifier = Modifier.size(150.dp))
-                                        Box(Modifier.size(112.dp).clip(CircleShape).background(Color.White.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(56.dp))
-                                        }
+                                        Image(
+                                            painter = painterResource(R.drawable.ic_moon_disc),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
                                     }
                                 }
                             }
@@ -702,14 +793,16 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                     }
                 }
 
+                // Header item 2: Compact Playback Controls Card
                 item {
                     GlassCard(pal, Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Slider(
                                 value = drag ?: pos.toFloat().coerceIn(0f, maxOf(dur, 1L).toFloat()),
                                 onValueChange = { drag = it },
                                 onValueChangeFinished = {
                                     drag?.let {
+                                        PlayerHolder.cancelCrossfade()
                                         player.seekTo(it.toLong())
                                         pos = it.toLong()
                                     }
@@ -725,34 +818,38 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                                 Text(clock(drag?.toLong() ?: pos), color = pal.muted, fontSize = 11.sp)
                                 Text(clock(dur), color = pal.muted, fontSize = 11.sp)
                             }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                MotionButton(onTap = {
-                                    val np = (player.currentPosition - 10_000).coerceAtLeast(0)
-                                    player.seekTo(np); pos = np
-                                }, dir = -1, frequent = true, modifier = Modifier.size(52.dp)) {
-                                    Icon(Icons.Default.Replay10, null, tint = pal.muted)
-                                }
-                                MotionButton(onTap = { if (player.mediaItemCount > 0) player.seekToPrevious() }, dir = -1, frequent = true, modifier = Modifier.size(56.dp)) {
-                                    Icon(Icons.Default.SkipPrevious, null, tint = pal.text, modifier = Modifier.size(32.dp))
-                                }
-                                MotionButton(onTap = { togglePlay() }, frequent = true, modifier = Modifier.size(68.dp).clip(CircleShape).background(pal.accent)) {
-                                    Icon(if (ui.playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = pal.onAccent, modifier = Modifier.size(32.dp))
-                                }
-                                MotionButton(onTap = { if (player.mediaItemCount > 0) player.seekToNext() }, dir = 1, frequent = true, modifier = Modifier.size(56.dp)) {
-                                    Icon(Icons.Default.SkipNext, null, tint = pal.text, modifier = Modifier.size(32.dp))
-                                }
-                                MotionButton(onTap = {
-                                    val np = player.currentPosition + 10_000
-                                    player.seekTo(np); pos = np
-                                }, dir = 1, frequent = true, modifier = Modifier.size(52.dp)) {
-                                    Icon(Icons.Default.Forward10, null, tint = pal.muted)
-                                }
-                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = {
                                     player.shuffleModeEnabled = !player.shuffleModeEnabled
                                     settings.savePlayback(player.shuffleModeEnabled, player.repeatMode, ui.speed)
                                 }) { Icon(Icons.Default.Shuffle, null, tint = if (ui.shuffle) pal.accent else pal.muted) }
+                                MotionButton(onTap = {
+                                    if (player.mediaItemCount > 0) {
+                                        PlayerHolder.cancelCrossfade()
+                                        player.seekToPrevious()
+                                    }
+                                }, dir = -1, frequent = true, modifier = Modifier.size(52.dp)) {
+                                    Icon(Icons.Default.SkipPrevious, null, tint = pal.text, modifier = Modifier.size(30.dp))
+                                }
+                                MotionButton(
+                                    onTap = { togglePlay() },
+                                    frequent = true,
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .shadow(14.dp, CircleShape, ambientColor = pal.accent, spotColor = pal.accent)
+                                        .clip(CircleShape)
+                                        .background(pal.accent)
+                                ) {
+                                    Icon(if (ui.playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = pal.onAccent, modifier = Modifier.size(30.dp))
+                                }
+                                MotionButton(onTap = {
+                                    if (player.mediaItemCount > 0) {
+                                        PlayerHolder.cancelCrossfade()
+                                        player.seekToNext()
+                                    }
+                                }, dir = 1, frequent = true, modifier = Modifier.size(52.dp)) {
+                                    Icon(Icons.Default.SkipNext, null, tint = pal.text, modifier = Modifier.size(30.dp))
+                                }
                                 IconButton(onClick = {
                                     player.repeatMode = when (player.repeatMode) {
                                         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -766,8 +863,20 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                                         null, tint = if (ui.repeat == Player.REPEAT_MODE_OFF) pal.muted else pal.accent
                                     )
                                 }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { sheet = Sheet.Queue }) {
+                                    Icon(Icons.Default.QueueMusic, null, tint = pal.muted)
+                                }
+                                IconButton(onClick = { sheet = Sheet.Lyrics }) {
+                                    Icon(Icons.Default.Subject, null, tint = if (lyrics.isNotEmpty()) pal.accent else pal.muted)
+                                }
+                                IconButton(onClick = { sheet = Sheet.Sound }) {
+                                    Icon(Icons.Default.Equalizer, null, tint = if (soundActive) pal.accent else pal.muted)
+                                }
+                                SleepButton(pal) { sheet = Sheet.Sleep }
                                 Box(
-                                    Modifier.size(48.dp).clip(CircleShape).clickable {
+                                    Modifier.size(44.dp).clip(CircleShape).clickable {
                                         val steps = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
                                         val next = steps[(steps.indexOfFirst { it == ui.speed } + 1).mod(steps.size)]
                                         player.setPlaybackSpeed(next)
@@ -775,20 +884,14 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                                     },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("${ui.speed}x", color = if (ui.speed != 1f) pal.accent else pal.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-                                SleepButton(pal) { sheet = Sheet.Sleep }
-                                IconButton(onClick = { sheet = Sheet.Lyrics }) {
-                                    Icon(Icons.Default.Subject, null, tint = if (lyrics.isNotEmpty()) pal.accent else pal.muted)
-                                }
-                                IconButton(onClick = { sheet = Sheet.Sound }) {
-                                    Icon(Icons.Default.Equalizer, null, tint = pal.muted)
+                                    Text("${ui.speed}x", color = if (ui.speed != 1f) pal.accent else pal.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
                 }
 
+                // Header item 3: Library title
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("YOUR LIBRARY", color = pal.text, fontSize = 13.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -798,29 +901,56 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                         }
                     }
                 }
-                item {
-                    OutlinedTextField(
-                        value = query, onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        placeholder = { Text("Search songs or artists…", color = pal.muted) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, tint = pal.muted) },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = pal.accent, unfocusedBorderColor = pal.muted.copy(alpha = .3f),
-                            focusedTextColor = pal.text, unfocusedTextColor = pal.text, cursorColor = pal.accent
-                        )
-                    )
-                }
+
+                // Header item 4: Filter chips + collapsible Search pill
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item { Chip("All", view == "all", pal) { view = "all" } }
                         item { Chip("Favorites", view == "fav", pal) { view = "fav" } }
+                        item {
+                            Chip(
+                                label = if (query.isNotBlank()) "Search: $query" else "Search",
+                                selected = showSearchBar,
+                                pal = pal
+                            ) {
+                                if (showSearchBar) {
+                                    query = ""
+                                    searchOpen = false
+                                } else {
+                                    searchOpen = true
+                                }
+                            }
+                        }
                         items(playlists, key = { it.id }) { pl ->
                             Chip(pl.name, view == "pl:" + pl.id, pal) { view = "pl:" + pl.id }
                         }
                         item { Chip("+ Playlist", false, pal) { nameText = ""; nameDialog = "new" } }
                     }
                 }
+
+                // Optional header item: Collapsible inline search field
+                if (showSearchBar) {
+                    item {
+                        OutlinedTextField(
+                            value = query, onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            placeholder = { Text("Search songs or artists…", color = pal.muted) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = pal.muted) },
+                            trailingIcon = {
+                                IconButton(onClick = { query = ""; searchOpen = false }) {
+                                    Icon(Icons.Default.Close, null, tint = pal.muted)
+                                }
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = pal.accent, unfocusedBorderColor = pal.muted.copy(alpha = .3f),
+                                focusedTextColor = pal.text, unfocusedTextColor = pal.text, cursorColor = pal.accent
+                            )
+                        )
+                    }
+                }
+
+                // Optional header item: Folders row
                 if (folderList.isNotEmpty()) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -833,6 +963,8 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                         }
                     }
                 }
+
+                // Header item 5 (+ optional 1 or 2): Sort & actions
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box {
@@ -890,10 +1022,23 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
 
                 itemsIndexed(visible, key = { _, s -> s.uri }) { index, song ->
                     val isCur = song.uri == ui.mediaId
+                    var rowThumb by remember(song.uri) { mutableStateOf<ImageBitmap?>(null) }
+                    LaunchedEffect(song.uri) {
+                        rowThumb = withContext(Dispatchers.IO) { Library.thumb(ctx, song.uri) }
+                    }
+                    val rowShape = RoundedCornerShape(Dimens.ROW)
+                    val borderMod = if (isCur) {
+                        Modifier.border(1.2.dp, Brush.linearGradient(listOf(pal.accent, pal.comp1)), rowShape)
+                    } else {
+                        Modifier.border(0.5.dp, Color.White.copy(alpha = if (pal.light) 0.6f else 0.1f), rowShape)
+                    }
                     Row(
-                        Modifier.fillMaxWidth().staggerIn(index, song.uri, seenRows, MotionConfig.spec.stagger).clip(RoundedCornerShape(Dimens.ROW))
+                        Modifier
+                            .fillMaxWidth()
+                            .staggerIn(index, song.uri, seenRows, MotionConfig.spec.stagger)
+                            .clip(rowShape)
                             .background(if (isCur) pal.accent.copy(alpha = .18f) else pal.panel)
-                            .border(0.5.dp, Color.White.copy(alpha = if (pal.light) 0.6f else 0.1f), RoundedCornerShape(Dimens.ROW))
+                            .then(borderMod)
                             .clickable { play(index) }
                             .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -902,24 +1047,64 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                             if (isCur) {
                                 VinylIcon(
                                     pal.accent, pal.text,
-                                    Modifier.size(30.dp).graphicsLayer { rotationZ = spin.value }
+                                    Modifier.size(34.dp).graphicsLayer { rotationZ = spin.value }
+                                )
+                            } else if (rowThumb != null) {
+                                Image(
+                                    bitmap = rowThumb!!,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             } else {
-                                Icon(Icons.Default.MusicNote, null, tint = pal.accent)
+                                Image(
+                                    painter = painterResource(R.drawable.ic_moon_disc),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(32.dp).clip(CircleShape).graphicsLayer { alpha = 0.88f }
+                                )
                             }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(song.title, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                song.title,
+                                color = if (isCur) pal.accent else pal.text,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             val folder = song.path.substringBeforeLast('/', "").substringAfterLast('/')
                             val extra = (if (folder.isNotEmpty()) " · " + folder else "") +
                                 (if (song.durationMs > 0) " · " + clock(song.durationMs) else "")
                             Text(song.artist + extra, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        if (isCur) {
+                            MiniEqBars(ui.playing, pal.accent, Modifier.padding(end = 4.dp))
+                        }
                         FavHeart(song.fav, pal) { persist(songs.map { if (it.uri == song.uri) it.copy(fav = !it.fav) else it }) }
                         Box {
                             IconButton(onClick = { menuFor = song.uri }) { Icon(Icons.Default.MoreVert, null, tint = pal.muted) }
                             DropdownMenu(expanded = menuFor == song.uri, onDismissRequest = { menuFor = null }) {
+                                DropdownMenuItem(text = { Text("Play next") }, onClick = {
+                                    menuFor = null
+                                    if (player.mediaItemCount > 0) {
+                                        val insertAt = (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
+                                        player.addMediaItem(insertAt, song.toMediaItem())
+                                        showToast("Playing next: ${song.title}")
+                                    } else {
+                                        startQueue(listOf(song), 0)
+                                    }
+                                })
+                                DropdownMenuItem(text = { Text("Add to queue") }, onClick = {
+                                    menuFor = null
+                                    if (player.mediaItemCount > 0) {
+                                        player.addMediaItem(song.toMediaItem())
+                                        showToast("Added to queue: ${song.title}")
+                                    } else {
+                                        startQueue(listOf(song), 0)
+                                    }
+                                })
                                 DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menuFor = null; addTo = song.uri })
                                 if (currentPlaylist != null) {
                                     DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = {
@@ -939,6 +1124,19 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                     .graphicsLayer { alpha = scrollShade.value }
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (pal.light) 0.16f else 0.5f), Color.Transparent)))
             )
+
+            if (visible.size >= 4 && !customizing && cropSource == null && sheet == Sheet.None) {
+                AlphabetJumper(
+                    letters = jumperLetters,
+                    pal = pal,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) { ch ->
+                    val songIdx = alphaIndex[ch]
+                    if (songIdx != null) {
+                        scope.launch { listState.scrollToItem(headerCount + songIdx) }
+                    }
+                }
+            }
 
             AnimatedVisibility(
                 visible = customizing,
@@ -987,8 +1185,8 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                 MiniPlayer(
                     title = current?.title ?: "", artist = current?.artist ?: "", playing = ui.playing, pal = pal, spin = spin,
                     onToggle = { togglePlay() },
-                    onPrev = { if (player.mediaItemCount > 0) player.seekToPrevious() },
-                    onNext = { if (player.mediaItemCount > 0) player.seekToNext() },
+                    onPrev = { if (player.mediaItemCount > 0) { PlayerHolder.cancelCrossfade(); player.seekToPrevious() } },
+                    onNext = { if (player.mediaItemCount > 0) { PlayerHolder.cancelCrossfade(); player.seekToNext() } },
                     onOpen = { scope.launch { listState.animateScrollToItem(0) } }
                 )
             }
@@ -1085,8 +1283,30 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                             onRestoreHidden = { Library.saveHiddenAsync(ctx, emptySet()); requestScan() },
                             onCustomize = { sheet = Sheet.None; customizing = true }
                         )
-                        Sheet.Sound -> SoundSheet(settings, pal, ui, player)
+                        Sheet.Sound -> SoundSheet(settings, pal, ui, player, trackReplayGainDb)
                         Sheet.Sleep -> SleepSheet(pal)
+                        Sheet.Queue -> QueueSheet(
+                            player = player,
+                            currentMediaId = ui.mediaId,
+                            playing = ui.playing,
+                            pal = pal,
+                            onJump = { idx ->
+                                if (idx in 0 until player.mediaItemCount) {
+                                    PlayerHolder.cancelCrossfade()
+                                    player.seekTo(idx, 0L)
+                                    if (!player.isPlaying) {
+                                        player.play()
+                                        PlaybackService.start(ctx)
+                                    }
+                                }
+                                sheet = Sheet.None
+                            },
+                            onRemove = { idx ->
+                                if (idx in 0 until player.mediaItemCount) {
+                                    player.removeMediaItem(idx)
+                                }
+                            }
+                        )
                         Sheet.Lyrics -> LyricsSheet(
                             hasSong = current != null, lyrics = lyrics, active = activeLine, pal = pal,
                             onLoad = { lrcPicker.launch(arrayOf("*/*")) },

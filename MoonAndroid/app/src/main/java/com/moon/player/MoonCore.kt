@@ -8,6 +8,11 @@ import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+data class AudioTags(
+    val replayGainDb: Float? = null,
+    val lyrics: String? = null,
+)
+
 /** JNI bridge to native Rust library `libmoon_core.so` with safe JVM fallback for previews. */
 object MoonCore {
     private val nativeLoaded: Boolean = try {
@@ -43,6 +48,9 @@ object MoonCore {
     private external fun nativeInterpolateEq(presetIdx: Int, numBands: Int, minMb: Int, maxMb: Int): IntArray
 
     @JvmStatic
+    private external fun nativeInterpolateCustomEq(gains: FloatArray, numBands: Int, minMb: Int, maxMb: Int): IntArray
+
+    @JvmStatic
     private external fun nativeComputeVolume(
         posMs: Long,
         durMs: Long,
@@ -50,6 +58,43 @@ object MoonCore {
         sleepLeftMs: Long,
         isPlaying: Boolean,
     ): Float
+
+    @JvmStatic
+    private external fun nativeExtractAudioTags(bytes: ByteArray): String
+
+    /** Returns first-letter A-Z bucket (ignoring leading numbers/punctuation and The/A/An), or '#'. */
+    fun alphaBucket(s: String, skipArticles: Boolean = true): Char {
+        val trimmed = s.trim()
+        val idx = trimmed.indexOfFirst { it.isLetter() }
+        if (idx < 0) return '#'
+        var t = trimmed.substring(idx).lowercase()
+        if (skipArticles) {
+            for (p in listOf("the ", "an ", "a ")) {
+                if (t.startsWith(p) && t.length > p.length && t[p.length].isLetter()) {
+                    t = t.substring(p.length)
+                    break
+                }
+            }
+        }
+        val ch = t.firstOrNull()?.uppercaseChar() ?: '#'
+        return if (ch in 'A'..'Z') ch else '#'
+    }
+
+    private fun alphaSortKey(s: String, skipArticles: Boolean): Pair<Boolean, String> {
+        val trimmed = s.trim()
+        val idx = trimmed.indexOfFirst { it.isLetter() }
+        if (idx < 0) return false to trimmed.lowercase()
+        var t = trimmed.substring(idx).lowercase()
+        if (skipArticles) {
+            for (p in listOf("the ", "an ", "a ")) {
+                if (t.startsWith(p) && t.length > p.length && t[p.length].isLetter()) {
+                    t = t.substring(p.length)
+                    break
+                }
+            }
+        }
+        return true to t
+    }
 
     fun sortAndFilter(
         list: List<Song>,
@@ -160,11 +205,31 @@ object MoonCore {
     fun interpolateEq(presetIdx: Int, numBands: Int, minMb: Int, maxMb: Int): IntArray {
         if (nativeLoaded) return nativeInterpolateEq(presetIdx, numBands, minMb, maxMb)
         val curve = EQ_PRESETS[presetIdx.coerceIn(0, EQ_PRESETS.lastIndex)].gains
+        return interpolateCustomEq(curve, numBands, minMb, maxMb)
+    }
+
+    fun interpolateCustomEq(curve: FloatArray, numBands: Int, minMb: Int, maxMb: Int): IntArray {
+        if (numBands <= 0) return IntArray(0)
+        if (nativeLoaded) return nativeInterpolateCustomEq(curve, numBands, minMb, maxMb)
+        if (curve.isEmpty()) return IntArray(numBands)
         return IntArray(numBands) { b ->
-            val t = if (numBands <= 1) 0f else b.toFloat() / (numBands - 1) * (curve.size - 1)
-            val lo = t.toInt().coerceAtMost(curve.size - 2)
-            val db = curve[lo] + (curve[lo + 1] - curve[lo]) * (t - lo)
+            val t = if (numBands <= 1 || curve.size <= 1) 0f else b.toFloat() / (numBands - 1) * (curve.size - 1)
+            val lo = t.toInt().coerceAtMost((curve.size - 2).coerceAtLeast(0))
+            val hi = (lo + 1).coerceAtMost(curve.lastIndex)
+            val db = curve[lo] + (curve[hi] - curve[lo]) * (t - lo)
             (db * 100).toInt().coerceIn(minMb, maxMb)
+        }
+    }
+
+    fun extractAudioTags(bytes: ByteArray): AudioTags {
+        if (bytes.isEmpty() || !nativeLoaded) return AudioTags()
+        return try {
+            val o = JSONObject(nativeExtractAudioTags(bytes))
+            val rg = if (o.has("replayGainDb") && !o.isNull("replayGainDb")) o.getDouble("replayGainDb").toFloat() else null
+            val lyr = if (o.has("lyrics") && !o.isNull("lyrics")) o.getString("lyrics").takeIf { it.isNotBlank() } else null
+            AudioTags(rg, lyr)
+        } catch (_: Throwable) {
+            AudioTags()
         }
     }
 
@@ -187,6 +252,13 @@ object MoonCore {
         return v
     }
 
+    private fun cmpAlpha(a: String, b: String, skipArticles: Boolean): Int {
+        val (ha, ka) = alphaSortKey(a, skipArticles)
+        val (hb, kb) = alphaSortKey(b, skipArticles)
+        if (ha != hb) return if (ha) -1 else 1
+        return ka.compareTo(kb)
+    }
+
     private fun fallbackFilterAndSort(
         list: List<Song>,
         plays: Map<String, Int>,
@@ -201,14 +273,14 @@ object MoonCore {
             terms.all { hay.contains(it) }
         }
         val sorted = when (mode) {
-            1 -> found.sortedBy { it.title.lowercase() }
-            2 -> found.sortedBy { it.artist.lowercase() }
+            1 -> found.sortedWith { a, b -> cmpAlpha(a.title, b.title, true) }
+            2 -> found.sortedWith { a, b -> cmpAlpha(a.artist, b.artist, true) }
             3 -> found.sortedBy { it.durationMs }
-            4 -> found.sortedBy { it.album.lowercase() }
-            5 -> found.sortedBy { it.path.lowercase() }
+            4 -> found.sortedWith { a, b -> cmpAlpha(a.album, b.album, true) }
+            5 -> found.sortedWith { a, b -> cmpAlpha(a.path, b.path, false) }
             6 -> found.sortedByDescending { plays[it.uri] ?: 0 }
             7 -> found.sortedByDescending { if (it.fav) 1 else 0 }
-            else -> if (folderView) found.sortedBy { it.path.substringAfterLast('/').lowercase() } else found
+            else -> if (folderView) found.sortedWith { a, b -> cmpAlpha(a.path.substringAfterLast('/'), b.path.substringAfterLast('/'), false) } else found
         }
         return if (desc) sorted.reversed() else sorted
     }

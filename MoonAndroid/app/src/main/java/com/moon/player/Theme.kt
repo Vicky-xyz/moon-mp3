@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -26,6 +27,7 @@ class Wall(val name: String, val dark: Color, val light: Color)
 class EqPreset(val name: String, val gains: FloatArray)
 
 val THEMES = listOf(
+    AppTheme("Celestial Moon", false, Color(0xFF0A112B), Color(0xFF141C3A), Color(0xFFE8CBA7), Color(0xFF3D4570), Color(0xFF9F8FE6), Color(0xFFE8A5B8), Color(0xFFF2F0F7)),
     AppTheme("Pastel Lavender & Cream", true, Color(0xFFFAF8FC), Color(0xFFEFEAF5), Color(0xFF9D8CB8), Color(0xFFD4C7E2), Color(0xFF8CB8A8), Color(0xFFD9A79C), Color(0xFF2F2938)),
     AppTheme("Rosewood Clay & Warm Beige", true, Color(0xFFF9F5F2), Color(0xFFEFE6E0), Color(0xFFB8867B), Color(0xFFD9BDB3), Color(0xFF8AA399), Color(0xFFCCA476), Color(0xFF382B28)),
     AppTheme("Buttercream & Warm Oat", true, Color(0xFFFCFBF7), Color(0xFFF3EFE4), Color(0xFFC4A97E), Color(0xFFDFD3BE), Color(0xFF969E7E), Color(0xFFC28674), Color(0xFF363128)),
@@ -43,6 +45,8 @@ val WALLS = listOf(
     Wall("Rose", Color(0xFF4A1830), Color(0xFFFFE0EC)),
     Wall("Mono", Color(0xFF22232B), Color(0xFFE9EAEE)),
 )
+
+val MOTION_WALLS = listOf("Starfield", "Aurora", "Cosmic Dust", "Liquid Wave")
 
 val EQ_PRESETS = listOf(
     EqPreset("Flat", floatArrayOf(0f, 0f, 0f, 0f, 0f)),
@@ -105,13 +109,13 @@ fun buildPalette(s: AppSettings, songColor: Color?, page: Int = 0): Palette {
             else -> t.accent2
         }
     } else t.accent2
-    val onAccent = if (accent.luminance() > 0.4f) Color(0xFF1B1620) else Color.White
+    val onAccent = if (accent.luminance() > 0.4f) Color(0xFF141020) else Color.White
     return Palette(
         light = t.light,
         bg = t.bg,
         panel = t.surface.copy(alpha = a),
         text = t.text,
-        muted = t.text.copy(alpha = 0.62f),
+        muted = t.text.copy(alpha = 0.64f),
         accent = accent,
         top = lerp(t.bg, wallTint(t, s.wallpaper), 0.65f),
         accent2 = t.accent2,
@@ -145,37 +149,62 @@ fun animatedPalette(t: Palette): Palette {
 class AppSettings(ctx: Context, private val persist: Boolean = true) {
     private val sp = ctx.getSharedPreferences("moon_settings", Context.MODE_PRIVATE)
 
-    var palette by mutableIntStateOf(sp.getInt("palette", 3)); private set
+    var palette by mutableIntStateOf(sp.getInt("palette", 0)); private set
     var songGlow by mutableIntStateOf(sp.getInt("songglow", 1)); private set
     var dynAccent by mutableIntStateOf(sp.getInt("dynaccent", 0)); private set
     var wallpaper by mutableIntStateOf(sp.getInt("wallpaper", 0)); private set
+    var motionWall by mutableIntStateOf(sp.getInt("motionwall", 0)); private set
     var visualizer by mutableIntStateOf(sp.getInt("visualizer", 0)); private set
     var eqPreset by mutableIntStateOf(sp.getInt("eq", 0)); private set
     var bass by mutableIntStateOf(sp.getInt("bass", 0)); private set
+    var virtualizer by mutableIntStateOf(sp.getInt("virtualizer", 0)); private set
+    var loudness by mutableIntStateOf(sp.getInt("loudness", 0)); private set
+    var replayGain by mutableIntStateOf(sp.getInt("replaygain", 1)); private set
     var fadeSec by mutableIntStateOf(sp.getInt("fade", 0)); private set
-    var sort by mutableIntStateOf(sp.getInt("sort", 0)); private set
+    var sort by mutableIntStateOf(sp.getInt("sort", 1)); private set
     var sortDesc by mutableIntStateOf(sp.getInt("sortdesc", 0)); private set
     var reactive by mutableIntStateOf(sp.getInt("reactive", 0)); private set
     var minLenSec by mutableIntStateOf(sp.getInt("minlen", 30)); private set
     var vizBars by mutableIntStateOf(sp.getInt("vizbars", 32)); private set
-    var vizColor by mutableIntStateOf(sp.getInt("vizcolor", 0)); private set
+    var vizColor by mutableIntStateOf(sp.getInt("vizcolor", 3)); private set
     var vizSens by mutableIntStateOf(sp.getInt("vizsens", 1)); private set
     var vizHeight by mutableIntStateOf(sp.getInt("vizheight", 1)); private set
     var vizThick by mutableIntStateOf(sp.getInt("vizthick", 1)); private set
     var vizShape by mutableIntStateOf(sp.getInt("vizshape", 0)); private set
-    var vizMirror by mutableIntStateOf(sp.getInt("vizmirror", 0)); private set
+    var vizMirror by mutableIntStateOf(sp.getInt("vizmirror", 1)); private set
     var spin by mutableIntStateOf(sp.getInt("spin", 1)); private set
     var folderSep by mutableIntStateOf(sp.getInt("foldersep", 1)); private set
-    var glass by mutableIntStateOf(sp.getInt("glass", 25)); private set
-    var wallType by mutableIntStateOf(sp.getInt("walltype", 0)); private set
+    var glass by mutableIntStateOf(sp.getInt("glass", 32)); private set
+    // wallType: 0=Gradient, 1=Custom Photo, 2=Album Art, 3=Motion Wallpaper (default)
+    var wallType by mutableIntStateOf(sp.getInt("walltype", 3)); private set
     var wallBlur by mutableIntStateOf(sp.getInt("wallblur", 12)); private set
     var wallDim by mutableIntStateOf(sp.getInt("walldim", 35)); private set
     var pageTint by mutableIntStateOf(sp.getInt("pagetint", 1)); private set
     var motion by mutableIntStateOf(sp.getInt("motion", 1)); private set
+    var customEq by mutableStateOf(loadCustomEq()); private set
 
     var shuffle: Boolean = sp.getBoolean("shuffle", false)
     var repeat: Int = sp.getInt("repeat", 0)
     var speed: Float = sp.getFloat("speed", 1f)
+
+    private fun loadCustomEq(): List<Float> {
+        val raw = sp.getString("customeq", "0,0,0,0,0") ?: "0,0,0,0,0"
+        val parts = raw.split(',').mapNotNull { it.toFloatOrNull() }
+        return if (parts.size == 5) parts else listOf(0f, 0f, 0f, 0f, 0f)
+    }
+
+    fun updateCustomEq(band: Int, db: Float) {
+        val next = customEq.toMutableList()
+        if (band in 0..4) next[band] = db.coerceIn(-10f, 10f)
+        customEq = next
+        eqPreset = -1
+        if (persist) {
+            sp.edit()
+                .putString("customeq", next.joinToString(","))
+                .putInt("eq", -1)
+                .apply()
+        }
+    }
 
     fun update(key: String, v: Int) {
         when (key) {
@@ -183,9 +212,13 @@ class AppSettings(ctx: Context, private val persist: Boolean = true) {
             "songglow" -> songGlow = v
             "dynaccent" -> dynAccent = v
             "wallpaper" -> wallpaper = v
+            "motionwall" -> motionWall = v
             "visualizer" -> visualizer = v
             "eq" -> eqPreset = v
             "bass" -> bass = v
+            "virtualizer" -> virtualizer = v
+            "loudness" -> loudness = v
+            "replaygain" -> replayGain = v
             "fade" -> fadeSec = v
             "sort" -> sort = v
             "sortdesc" -> sortDesc = v
@@ -213,7 +246,7 @@ class AppSettings(ctx: Context, private val persist: Boolean = true) {
     fun applyFrom(d: AppSettings) {
         update("palette", d.palette); update("songglow", d.songGlow); update("dynaccent", d.dynAccent)
         update("pagetint", d.pageTint); update("motion", d.motion)
-        update("wallpaper", d.wallpaper); update("walltype", d.wallType)
+        update("wallpaper", d.wallpaper); update("motionwall", d.motionWall); update("walltype", d.wallType)
         update("wallblur", d.wallBlur); update("walldim", d.wallDim); update("glass", d.glass)
         update("spin", d.spin); update("visualizer", d.visualizer)
         update("vizbars", d.vizBars); update("vizcolor", d.vizColor); update("vizsens", d.vizSens)

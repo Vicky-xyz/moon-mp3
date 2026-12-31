@@ -3,6 +3,7 @@ package com.moon.player
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -69,22 +70,27 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun GlassCard(pal: Palette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -113,18 +119,183 @@ fun GlassCard(pal: Palette, modifier: Modifier = Modifier, content: @Composable 
 
 @Composable
 fun VinylIcon(color: Color, highlight: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        val c = Offset(size.width / 2f, size.height / 2f)
-        val r = size.minDimension / 2f
-        drawCircle(color, radius = r * 0.9f, center = c, style = Stroke(r * 0.16f))
-        drawCircle(color, radius = r * 0.58f, center = c, alpha = 0.5f, style = Stroke(r * 0.06f))
-        drawCircle(color, radius = r * 0.2f, center = c)
-        drawArc(
-            highlight.copy(alpha = 0.95f), startAngle = -60f, sweepAngle = 45f, useCenter = false,
-            topLeft = Offset(c.x - r * 0.74f, c.y - r * 0.74f), size = Size(r * 1.48f, r * 1.48f),
-            style = Stroke(r * 0.12f, cap = StrokeCap.Round)
+    Image(
+        painter = painterResource(R.drawable.ic_moon_disc),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .clip(CircleShape)
+            .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
+    )
+}
+
+@Composable
+fun MiniEqBars(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
+    val phase = if (playing) {
+        val t = rememberInfiniteTransition(label = "miniEq")
+        val p by t.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+            label = "eqPhase"
         )
-        drawCircle(highlight, radius = r * 0.07f, center = Offset(c.x + r * 0.32f, c.y + r * 0.32f))
+        p
+    } else 0f
+
+    Canvas(modifier.size(width = 16.dp, height = 14.dp)) {
+        val barW = size.width / 5f
+        val gap = barW
+        val phases = floatArrayOf(0f, 2.1f, 4.2f)
+        for (i in 0..2) {
+            val hFrac = if (playing) {
+                0.28f + 0.72f * ((sin(phase + phases[i]) + 1f) * 0.5f)
+            } else {
+                0.25f + i * 0.08f
+            }
+            val h = size.height * hFrac
+            val x = i * (barW + gap)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, size.height - h),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
+        }
+    }
+}
+
+@Composable
+fun MotionWallpaperCanvas(style: Int, pal: Palette, animate: Boolean, modifier: Modifier = Modifier) {
+    val phase = if (animate) {
+        val t = rememberInfiniteTransition(label = "motionWall")
+        val p by t.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "mwPhase"
+        )
+        p
+    } else 0.7f
+
+    Canvas(modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        val alphaScale = if (pal.light) 0.55f else 1f
+
+        when (style.coerceIn(0, 3)) {
+            0 -> { // Starfield + celestial nebula
+                val cx1 = w * (0.28f + 0.14f * cos(phase))
+                val cy1 = h * (0.22f + 0.08f * sin(phase))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(pal.comp1.copy(alpha = 0.28f * alphaScale), Color.Transparent),
+                        center = Offset(cx1, cy1), radius = w * 0.72f
+                    ),
+                    radius = w * 0.72f, center = Offset(cx1, cy1)
+                )
+                val cx2 = w * (0.76f + 0.12f * sin(phase * 0.8f))
+                val cy2 = h * (0.74f + 0.10f * cos(phase * 0.8f))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(pal.accent.copy(alpha = 0.24f * alphaScale), Color.Transparent),
+                        center = Offset(cx2, cy2), radius = w * 0.68f
+                    ),
+                    radius = w * 0.68f, center = Offset(cx2, cy2)
+                )
+                for (i in 0 until 42) {
+                    val sx = ((i * 73 + 17) % 100) / 100f * w
+                    val syBase = ((i * 41 + 29) % 100) / 100f
+                    val sy = ((syBase + phase / (2f * PI.toFloat()) * (0.04f + (i % 4) * 0.015f)) % 1f) * h
+                    val twinkle = 0.25f + 0.75f * ((sin(phase * 2f + i * 1.3f) + 1f) * 0.5f)
+                    val radius = (1.1f + (i % 3) * 0.85f).dp.toPx()
+                    val starColor = when (i % 3) {
+                        0 -> pal.accent
+                        1 -> pal.comp2
+                        else -> pal.text
+                    }
+                    drawCircle(starColor.copy(alpha = twinkle * 0.55f * alphaScale), radius, Offset(sx, sy))
+                }
+            }
+            1 -> { // Aurora ribbons
+                for (r in 0..2) {
+                    val path = Path()
+                    val yBase = h * (0.24f + r * 0.23f)
+                    val amp = h * (0.055f + r * 0.018f)
+                    path.moveTo(0f, yBase)
+                    val steps = 28
+                    for (s in 0..steps) {
+                        val frac = s / steps.toFloat()
+                        val x = frac * w
+                        val y = yBase + sin(frac * 4.5f + phase * (1f + r * 0.25f) + r * 1.8f) * amp
+                        path.lineTo(x, y)
+                    }
+                    val col = when (r) {
+                        0 -> pal.comp1
+                        1 -> pal.accent
+                        else -> pal.comp2
+                    }
+                    drawPath(
+                        path = path,
+                        brush = Brush.horizontalGradient(
+                            listOf(Color.Transparent, col.copy(alpha = 0.30f * alphaScale), Color.Transparent)
+                        ),
+                        style = Stroke(width = (56 + r * 18).dp.toPx())
+                    )
+                }
+            }
+            2 -> { // Cosmic Dust drifting orbs
+                for (i in 0 until 24) {
+                    val angle = phase + i * 0.65f
+                    val ox = (((i * 53 + 11) % 100) / 100f + 0.07f * cos(angle)) * w
+                    val oy = (((i * 37 + 19) % 100) / 100f + 0.06f * sin(angle * 0.8f)) * h
+                    val r = (10f + (i % 5) * 12f).dp.toPx()
+                    val col = when (i % 3) {
+                        0 -> pal.accent
+                        1 -> pal.comp1
+                        else -> pal.comp2
+                    }
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(col.copy(alpha = 0.22f * alphaScale), Color.Transparent),
+                            center = Offset(ox, oy), radius = r
+                        ),
+                        radius = r, center = Offset(ox, oy)
+                    )
+                }
+            }
+            else -> { // Liquid Wave
+                for (l in 0..2) {
+                    val path = Path()
+                    val baseY = h * (0.58f + l * 0.13f)
+                    path.moveTo(0f, h)
+                    path.lineTo(0f, baseY)
+                    val steps = 32
+                    for (s in 0..steps) {
+                        val frac = s / steps.toFloat()
+                        val x = frac * w
+                        val y = baseY +
+                            sin(frac * 5f + phase + l * 1.4f) * (18f + l * 6f).dp.toPx() +
+                            cos(frac * 3f - phase * 0.7f + l) * 10.dp.toPx()
+                        path.lineTo(x, y)
+                    }
+                    path.lineTo(w, h)
+                    path.close()
+                    val col = when (l) {
+                        0 -> pal.comp1
+                        1 -> pal.accent
+                        else -> pal.comp2
+                    }
+                    drawPath(
+                        path = path,
+                        brush = Brush.verticalGradient(
+                            listOf(col.copy(alpha = 0.20f * alphaScale), Color.Transparent),
+                            startY = baseY - 30.dp.toPx(), endY = h
+                        )
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -150,7 +321,7 @@ fun Chip(label: String, selected: Boolean, pal: Palette, onClick: () -> Unit) {
             fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
     }
 }
@@ -167,10 +338,10 @@ fun SleepButton(pal: Palette, onClick: () -> Unit) {
     }
     val on = active || PlayerHolder.sleepAtTrackEnd
     Row(
-        Modifier.height(48.dp).clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 10.dp),
+        Modifier.height(44.dp).clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Default.Timer, null, tint = if (on) pal.accent else pal.muted)
+        Icon(Icons.Default.Timer, null, tint = if (on) pal.accent else pal.muted, modifier = Modifier.size(20.dp))
         if (active) {
             Text(" " + clock((PlayerHolder.sleepEndAt - now).coerceAtLeast(0)), color = pal.accent, fontSize = 11.sp)
         }
@@ -217,16 +388,25 @@ fun SettingSlider(title: String, value: Int, max: Int, pal: Palette, min: Int = 
 }
 
 @Composable
-fun WallpaperLayer(s: AppSettings, pal: Palette, photo: ImageBitmap?, art: ImageBitmap?) {
-    val wp = when (s.wallType) { 1 -> photo; 2 -> art; else -> null }
-    if (wp != null) {
-        Box(Modifier.fillMaxSize().clipToBounds()) {
-            Image(
-                wp, null,
-                Modifier.fillMaxSize().then(if (s.wallBlur > 0) Modifier.blur(s.wallBlur.dp) else Modifier),
-                contentScale = ContentScale.Crop
-            )
-            Box(Modifier.fillMaxSize().background((if (pal.light) Color.White else Color.Black).copy(alpha = s.wallDim / 100f)))
+fun WallpaperLayer(s: AppSettings, pal: Palette, photo: ImageBitmap?, art: ImageBitmap?, animate: Boolean = true) {
+    when (s.wallType) {
+        3 -> {
+            Box(Modifier.fillMaxSize().clipToBounds()) {
+                MotionWallpaperCanvas(s.motionWall, pal, animate, Modifier.fillMaxSize())
+            }
+        }
+        1, 2 -> {
+            val wp = if (s.wallType == 1) photo else art
+            if (wp != null) {
+                Box(Modifier.fillMaxSize().clipToBounds()) {
+                    Image(
+                        wp, null,
+                        Modifier.fillMaxSize().then(if (s.wallBlur > 0) Modifier.blur(s.wallBlur.dp) else Modifier),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(Modifier.fillMaxSize().background((if (pal.light) Color.White else Color.Black).copy(alpha = s.wallDim / 100f)))
+                }
+            }
         }
     }
 }
@@ -257,7 +437,7 @@ fun FavHeart(fav: Boolean, pal: Palette, onToggle: () -> Unit) {
             pop.animateTo(1f, spring(dampingRatio = 0.28f, stiffness = 260f))
         }
     }
-    MotionButton(onTap = onToggle, modifier = Modifier.size(48.dp)) {
+    MotionButton(onTap = onToggle, modifier = Modifier.size(44.dp)) {
         Icon(
             if (fav) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null,
             tint = if (fav) pal.comp2 else pal.muted,
@@ -322,13 +502,13 @@ fun MiniPlayer(
                 )
                 Text(artist, color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            MotionButton(onTap = onPrev, dir = -1, frequent = true, modifier = Modifier.size(52.dp)) {
+            MotionButton(onTap = onPrev, dir = -1, frequent = true, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.SkipPrevious, null, tint = pal.text)
             }
-            MotionButton(onTap = onToggle, frequent = true, modifier = Modifier.size(52.dp).clip(CircleShape).background(pal.accent)) {
+            MotionButton(onTap = onToggle, frequent = true, modifier = Modifier.size(48.dp).clip(CircleShape).background(pal.accent)) {
                 Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = pal.onAccent)
             }
-            MotionButton(onTap = onNext, dir = 1, frequent = true, modifier = Modifier.size(52.dp)) {
+            MotionButton(onTap = onNext, dir = 1, frequent = true, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.SkipNext, null, tint = pal.text)
             }
         }

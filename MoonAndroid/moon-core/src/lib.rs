@@ -2,6 +2,7 @@ pub mod color;
 pub mod dsp;
 pub mod lyrics;
 pub mod sort;
+pub mod tags;
 
 use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JString};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jstring, JNI_TRUE};
@@ -139,6 +140,30 @@ pub extern "system" fn Java_com_moon_player_MoonCore_nativeInterpolateEq(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_moon_player_MoonCore_nativeInterpolateCustomEq(
+    env: JNIEnv,
+    _class: JClass,
+    gains: JFloatArray,
+    num_bands: jint,
+    min_mb: jint,
+    max_mb: jint,
+) -> jintArray {
+    let len = env.get_array_length(&gains).unwrap_or(0) as usize;
+    let mut gbuf = vec![0.0f32; len];
+    if len > 0 {
+        let _ = env.get_float_array_region(&gains, 0, &mut gbuf);
+    }
+    let res = dsp::interpolate_custom_eq(&gbuf, num_bands.max(0) as usize, min_mb, max_mb);
+    match env.new_int_array(res.len() as i32) {
+        Ok(arr) => {
+            let _ = env.set_int_array_region(&arr, 0, &res);
+            arr.into_raw()
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_moon_player_MoonCore_nativeComputeVolume(
     _env: JNIEnv,
     _class: JClass,
@@ -149,4 +174,21 @@ pub extern "system" fn Java_com_moon_player_MoonCore_nativeComputeVolume(
     is_playing: jboolean,
 ) -> jfloat {
     dsp::compute_volume(pos_ms, dur_ms, fade_ms, sleep_left_ms, is_playing == JNI_TRUE)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_moon_player_MoonCore_nativeExtractAudioTags(
+    mut env: JNIEnv,
+    _class: JClass,
+    bytes: JByteArray,
+) -> jstring {
+    let len = env.get_array_length(&bytes).unwrap_or(0) as usize;
+    let mut ibuf = vec![0i8; len];
+    if len > 0 {
+        let _ = env.get_byte_array_region(&bytes, 0, &mut ibuf);
+    }
+    let ubuf: Vec<u8> = ibuf.into_iter().map(|b| b as u8).collect();
+    let parsed = tags::extract_audio_tags(&ubuf);
+    let out = serde_json::to_string(&parsed).unwrap_or_else(|_| "{}".to_string());
+    to_jstr(&mut env, &out)
 }

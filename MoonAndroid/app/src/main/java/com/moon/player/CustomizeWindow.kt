@@ -87,7 +87,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PreviewScreen(d: AppSettings, p: Palette, photo: ImageBitmap?, art: ImageBitmap?) {
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(p.top, p.bg, p.bg)))) {
-        WallpaperLayer(d, p, photo, art)
+        WallpaperLayer(d, p, photo, art, animate = true)
         Box(
             Modifier.offset(110.dp, (-100).dp).size(300.dp)
                 .background(Brush.radialGradient(listOf(p.glow.copy(alpha = 0.38f), Color.Transparent)), CircleShape)
@@ -212,6 +212,11 @@ fun CustomizeWindow(
                 1 -> {
                     Label("SOURCE", pal)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        WallTile("Motion", d.wallType == 3, pal, { d.update("walltype", 3) }) {
+                            Box(Modifier.fillMaxSize().background(theme.bg)) {
+                                MotionWallpaperCanvas(d.motionWall, dpal, animate = false, modifier = Modifier.fillMaxSize())
+                            }
+                        }
                         WallTile("Gradient", d.wallType == 0, pal, { d.update("walltype", 0) }) {
                             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(lerp(theme.bg, wallTint(theme, d.wallpaper), 0.65f), theme.bg))))
                         }
@@ -228,10 +233,19 @@ fun CustomizeWindow(
                         Chip("Choose and crop photo…", false, pal, onPickPhoto)
                         if (photo != null) Chip("Crop again", false, pal, onRecrop)
                     }
+                    Label("MOTION WALLPAPER STYLE", pal)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MOTION_WALLS.forEachIndexed { i, name ->
+                            Chip(name, d.wallType == 3 && d.motionWall == i, pal) {
+                                d.update("motionwall", i)
+                                d.update("walltype", 3)
+                            }
+                        }
+                    }
                     Label("GRADIENT STYLE", pal)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         WALLS.forEachIndexed { i, w ->
-                            WallTile(w.name, d.wallpaper == i, pal, { d.update("wallpaper", i); d.update("walltype", 0) }) {
+                            WallTile(w.name, d.wallType == 0 && d.wallpaper == i, pal, { d.update("wallpaper", i); d.update("walltype", 0) }) {
                                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(lerp(theme.bg, wallTint(theme, i), 0.65f), theme.bg))))
                             }
                         }

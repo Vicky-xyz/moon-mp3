@@ -14,23 +14,54 @@ pub struct SongMeta {
     pub path: String,
 }
 
-fn sort_key(s: &str, skip_articles: bool) -> String {
-    let mut t = s.trim().to_lowercase();
-    if skip_articles {
-        for prefix in ["the ", "an ", "a "] {
-            if t.starts_with(prefix) && t.len() > prefix.len() {
-                t = t[prefix.len()..].to_string();
-                break;
+/// Strips leading digits/punctuation so sorting starts at the first letter (e.g. "01 - Moon" -> "moon").
+/// Returns `(has_letter, normalized_key)` so lettered entries always sort before digit/symbol-only (`#`) entries.
+pub fn alpha_sort_key(s: &str, skip_articles: bool) -> (bool, String) {
+    let trimmed = s.trim();
+    if let Some(first_alpha_idx) = trimmed.char_indices().find(|(_, c)| c.is_alphabetic()).map(|(i, _)| i) {
+        let mut t = trimmed[first_alpha_idx..].to_lowercase();
+        if skip_articles {
+            for prefix in ["the ", "an ", "a "] {
+                if t.starts_with(prefix) && t.len() > prefix.len() {
+                    let rest = &t[prefix.len()..];
+                    if rest.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
+                        t = rest.to_string();
+                        break;
+                    }
+                }
             }
         }
+        (true, t)
+    } else {
+        (false, trimmed.to_lowercase())
     }
-    t
 }
 
-/// Natural comparison: orders numeric runs by value (2 before 10), case-insensitive.
+/// Returns A-Z bucket for the first alphabetic character (after optional article skip), or '#' if none.
+pub fn alpha_bucket(s: &str, skip_articles: bool) -> char {
+    let (has_alpha, key) = alpha_sort_key(s, skip_articles);
+    if !has_alpha {
+        return '#';
+    }
+    match key.chars().next() {
+        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
+        _ => '#',
+    }
+}
+
+/// First-letter-priority natural compare: letters (A-Z) always sort before symbol/number-only titles (#),
+/// leading track numbers are ignored, and embedded numbers still order naturally (2 before 10).
 pub fn natural_compare(a: &str, b: &str, skip_articles: bool) -> Ordering {
-    let x: Vec<char> = sort_key(a, skip_articles).chars().collect();
-    let y: Vec<char> = sort_key(b, skip_articles).chars().collect();
+    let (ha, xa) = alpha_sort_key(a, skip_articles);
+    let (hb, xb) = alpha_sort_key(b, skip_articles);
+    match (ha, hb) {
+        (true, false) => return Ordering::Less,
+        (false, true) => return Ordering::Greater,
+        _ => {}
+    }
+
+    let x: Vec<char> = xa.chars().collect();
+    let y: Vec<char> = xb.chars().collect();
     let mut i = 0;
     let mut j = 0;
 
@@ -82,7 +113,7 @@ fn folder_part(path: &str) -> &str {
     }
 }
 
-/// Multi-word AND search + 8-mode natural sort. Returns ordered song URIs.
+/// Multi-word AND search + 8-mode first-letter natural sort. Returns ordered song URIs.
 pub fn filter_and_sort(
     songs: &[SongMeta],
     plays: &HashMap<String, i32>,
@@ -179,8 +210,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn natural_numeric_and_articles() {
-        assert_eq!(natural_compare("Track 2", "Track 10", true), Ordering::Less);
-        assert_eq!(natural_compare("The Moon", "Moonlight", true), Ordering::Less);
+    fn sorts_by_first_letter_not_leading_number() {
+        assert_eq!(natural_compare("01 - Alpha", "02 - Beta", true), Ordering::Less);
+        assert_eq!(natural_compare("09 - Apple", "01 - Zebra", true), Ordering::Less);
+        assert_eq!(natural_compare("Alpha", "1984", true), Ordering::Less);
+        assert_eq!(alpha_bucket("03. The Midnight", true), 'M');
+        assert_eq!(alpha_bucket("1984", true), '#');
     }
 }
