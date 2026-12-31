@@ -10,8 +10,8 @@ android {
         applicationId = "com.moon.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "3.0"
+        versionCode = 13
+        versionName = "4.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -63,6 +63,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
+    implementation("com.google.guava:guava:33.3.1-android")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

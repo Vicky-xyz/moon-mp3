@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -127,6 +128,31 @@ fun VinylIcon(color: Color, highlight: Color, modifier: Modifier) {
             .clip(CircleShape)
             .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
     )
+}
+
+
+@Composable
+fun ShimmerBox(pal: Palette, shape: Shape, modifier: Modifier = Modifier) {
+    val t = rememberInfiniteTransition(label = "shimmer")
+    val shift by t.animateFloat(
+        initialValue = -1f,
+        targetValue = 2f,
+        animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
+        label = "shimmerShift"
+    )
+    val base = if (pal.light) pal.muted.copy(alpha = 0.16f) else pal.text.copy(alpha = 0.08f)
+    val hi = pal.accent.copy(alpha = if (pal.light) 0.28f else 0.24f)
+    Canvas(modifier.clip(shape)) {
+        val w = size.width.coerceAtLeast(1f)
+        val x0 = shift * w
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(base, hi, base),
+                start = Offset(x0 - w * 0.45f, 0f),
+                end = Offset(x0 + w * 0.45f, size.height)
+            )
+        )
+    }
 }
 
 @Composable

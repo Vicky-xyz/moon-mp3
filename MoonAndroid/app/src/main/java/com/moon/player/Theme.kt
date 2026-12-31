@@ -175,12 +175,15 @@ class AppSettings(ctx: Context, private val persist: Boolean = true) {
     var spin by mutableIntStateOf(sp.getInt("spin", 1)); private set
     var folderSep by mutableIntStateOf(sp.getInt("foldersep", 1)); private set
     var glass by mutableIntStateOf(sp.getInt("glass", 32)); private set
-    // wallType: 0=Gradient, 1=Custom Photo, 2=Album Art, 3=Motion Wallpaper (default)
     var wallType by mutableIntStateOf(sp.getInt("walltype", 3)); private set
     var wallBlur by mutableIntStateOf(sp.getInt("wallblur", 12)); private set
     var wallDim by mutableIntStateOf(sp.getInt("walldim", 35)); private set
     var pageTint by mutableIntStateOf(sp.getInt("pagetint", 1)); private set
     var motion by mutableIntStateOf(sp.getInt("motion", 1)); private set
+    var btAutoPlay by mutableIntStateOf(sp.getInt("btautoplay", 0)); private set
+    var shakeSkip by mutableIntStateOf(sp.getInt("shakeskip", 0)); private set
+    var resumePos by mutableIntStateOf(sp.getInt("resumepos", 1)); private set
+    var lyricOffsetMs by mutableIntStateOf(sp.getInt("lyricoffset", 0)); private set
     var customEq by mutableStateOf(loadCustomEq()); private set
 
     var shuffle: Boolean = sp.getBoolean("shuffle", false)
@@ -239,6 +242,10 @@ class AppSettings(ctx: Context, private val persist: Boolean = true) {
             "walldim" -> wallDim = v
             "pagetint" -> pageTint = v
             "motion" -> motion = v
+            "btautoplay" -> btAutoPlay = v
+            "shakeskip" -> shakeSkip = v
+            "resumepos" -> resumePos = v
+            "lyricoffset" -> lyricOffsetMs = v
         }
         if (persist) sp.edit().putInt(key, v).apply()
     }

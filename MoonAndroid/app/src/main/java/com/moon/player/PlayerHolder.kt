@@ -32,7 +32,7 @@ import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 
-/** Shared ExoPlayer + Dual-ExoPlayer crossfade + Rust DSP/ReplayGain/Volume Booster/Virtualizer/EQ. */
+/** Shared ExoPlayer + Dual-ExoPlayer crossfade + A-B loop + Bookmarks + Listening Stats + Rust DSP. */
 object PlayerHolder {
     private var player: ExoPlayer? = null
     private var xfadePlayer: ExoPlayer? = null
@@ -51,13 +51,20 @@ object PlayerHolder {
     private var virtualizerStrength = 0
     private var loudnessGainMb = 0
     private var replayGainEnabled = true
+    @Volatile var resumeEnabled = true
     @Volatile private var currentReplayGainDb: Float? = null
 
     private var countedId: String? = null
+    private var lastTrackId: String? = null
+    private var listenAccumMs = 0L
     private var scope: CoroutineScope = newScope()
     private var volumeJob: Job? = null
     private var vizJob: Job? = null
     private var appCtx: Context? = null
+
+    // A-B Loop state
+    var loopAMs by mutableLongStateOf(-1L)
+    var loopBMs by mutableLongStateOf(-1L)
 
     var vizLevels by mutableStateOf(FloatArray(32))
     @Volatile var vizVisible = true
@@ -84,6 +91,24 @@ object PlayerHolder {
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
         .build()
 
+    fun setLoopA() {
+        val p = player ?: return
+        loopAMs = p.currentPosition.coerceAtLeast(0L)
+        if (loopBMs in 0..loopAMs) loopBMs = -1L
+    }
+
+    fun setLoopB() {
+        val p = player ?: return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        if (loopAMs < 0L) loopAMs = 0L
+        if (pos > loopAMs + 500L) loopBMs = pos
+    }
+
+    fun clearLoop() {
+        loopAMs = -1L
+        loopBMs = -1L
+    }
+
     fun get(ctx: Context): ExoPlayer {
         player?.let { return it }
         appCtx = ctx.applicationContext
@@ -101,7 +126,14 @@ object PlayerHolder {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) cancelCrossfade()
+                if (!isPlaying) {
+                    cancelCrossfade()
+                    saveCurrentBookmark(p)
+                } else {
+                    p.currentMediaItem?.mediaId?.let { id ->
+                        appCtx?.let { Library.recordRecentPlayAsync(it, id) }
+                    }
+                }
                 refreshWidget()
                 syncVolumeLoop()
                 syncVizLoop()
@@ -112,9 +144,29 @@ object PlayerHolder {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                clearLoop()
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                     cancelCrossfade()
                 }
+                // Save bookmark for previous track if user switched away mid-track
+                val prevId = lastTrackId
+                if (prevId != null && prevId != mediaItem?.mediaId && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    appCtx?.let { Library.saveBookmarkAsync(it, prevId, 0L) }
+                }
+                lastTrackId = mediaItem?.mediaId
+
+                // Restore bookmark if enabled and starting from 0
+                val newId = mediaItem?.mediaId
+                if (resumeEnabled && newId != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    val saved = appCtx?.let { Library.getBookmark(it, newId) } ?: 0L
+                    if (saved > 5_000L && p.currentPosition < 2_000L) {
+                        p.seekTo(saved)
+                    }
+                }
+                if (newId != null) {
+                    appCtx?.let { Library.recordRecentPlayAsync(it, newId) }
+                }
+
                 refreshWidget()
                 appCtx?.let { Library.saveLastIndex(it, p.currentMediaItemIndex, mediaItem) }
                 val auto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -133,11 +185,23 @@ object PlayerHolder {
         return p
     }
 
+    private fun saveCurrentBookmark(p: ExoPlayer) {
+        if (!resumeEnabled) return
+        val id = p.currentMediaItem?.mediaId ?: return
+        val pos = p.currentPosition
+        val dur = p.duration
+        if (dur > 30_000L && pos in 5_000L..(dur - 8_000L)) {
+            appCtx?.let { Library.saveBookmarkAsync(it, id, pos) }
+        } else if (dur > 0L && pos >= dur - 8_000L) {
+            appCtx?.let { Library.saveBookmarkAsync(it, id, 0L) }
+        }
+    }
+
     private fun getOrCreateXfadePlayer(): ExoPlayer? {
         xfadePlayer?.let { return it }
         val ctx = appCtx ?: return null
         val xp = ExoPlayer.Builder(ctx)
-            .setAudioAttributes(mediaAudioAttrs(), false) // never steal audio focus from primary
+            .setAudioAttributes(mediaAudioAttrs(), false)
             .setHandleAudioBecomingNoisy(false)
             .build()
         xfadePlayer = xp
@@ -157,7 +221,9 @@ object PlayerHolder {
     }
 
     fun release() {
+        player?.let { saveCurrentBookmark(it) }
         cancelCrossfade()
+        clearLoop()
         volumeJob?.cancel()
         volumeJob = null
         vizJob?.cancel()
@@ -225,11 +291,7 @@ object PlayerHolder {
     private fun replayGainLinearScale(): Float {
         if (!replayGainEnabled) return 1f
         val db = currentReplayGainDb ?: return 1f
-        return if (db < 0f) {
-            10.0.pow(db.coerceAtLeast(-12f) / 20.0).toFloat().coerceIn(0.25f, 1f)
-        } else {
-            1f
-        }
+        return if (db < 0f) 10.0.pow(db.coerceAtLeast(-12f) / 20.0).toFloat().coerceIn(0.25f, 1f) else 1f
     }
 
     private fun totalLoudnessMb(): Int {
@@ -257,10 +319,7 @@ object PlayerHolder {
     }
 
     private fun refreshWidget() {
-        try {
-            appCtx?.let { MoonWidget.update(it) }
-        } catch (_: Throwable) {
-        }
+        try { appCtx?.let { MoonWidget.update(it) } } catch (_: Throwable) {}
     }
 
     fun setVisualizer(on: Boolean) {
@@ -332,6 +391,23 @@ object PlayerHolder {
                 val cur = pl.currentMediaItem?.mediaId
                 val posMs = pl.currentPosition
                 val durMs = pl.duration
+
+                // A-B Loop enforcement
+                if (pl.isPlaying && loopAMs >= 0L && loopBMs > loopAMs && posMs >= loopBMs) {
+                    pl.seekTo(loopAMs)
+                    continue
+                }
+
+                // Listening stats accumulation (flush every 5s)
+                if (pl.isPlaying) {
+                    listenAccumMs += 60L
+                    if (listenAccumMs >= 5_000L) {
+                        val delta = listenAccumMs
+                        listenAccumMs = 0L
+                        appCtx?.let { Library.addListenMsAsync(it, delta) }
+                    }
+                }
+
                 if (posMs < 3_000L) {
                     countedId = null
                 } else if (cur != null && cur != countedId && pl.isPlaying && posMs > 15_000L) {
@@ -352,9 +428,8 @@ object PlayerHolder {
 
                 val baseVol = replayGainLinearScale() * sleepScale
 
-                // True overlapping Dual-ExoPlayer crossfade when fadeMs > 0
                 val remaining = if (durMs > 0L) durMs - posMs else -1L
-                if (fadeMs > 0L && pl.isPlaying && durMs > fadeMs * 2 && remaining in 1..fadeMs && pl.hasNextMediaItem() && !sleepAtTrackEnd) {
+                if (fadeMs > 0L && pl.isPlaying && loopBMs < 0L && durMs > fadeMs * 2 && remaining in 1..fadeMs && pl.hasNextMediaItem() && !sleepAtTrackEnd) {
                     if (!xfading || xfadeSourceMediaId != cur) {
                         val nextIdx = pl.nextMediaItemIndex
                         if (nextIdx != C.INDEX_UNSET) {
@@ -388,12 +463,7 @@ object PlayerHolder {
                     }
                 } else {
                     if (xfading) cancelCrossfade()
-                    val targetVol = if (fadeMs > 0L) {
-                        // Gentle fade-in only if not already handed off, plus sleep ramp
-                        baseVol
-                    } else {
-                        MoonCore.computeVolume(posMs, durMs, 0L, sleepLeft, pl.isPlaying) * replayGainLinearScale()
-                    }
+                    val targetVol = if (fadeMs > 0L) baseVol else MoonCore.computeVolume(posMs, durMs, 0L, sleepLeft, pl.isPlaying) * replayGainLinearScale()
                     if (abs(pl.volume - targetVol) > 0.01f) pl.volume = targetVol
                 }
 
@@ -410,10 +480,7 @@ object PlayerHolder {
         try { boost?.release() } catch (_: Throwable) {}
         try { virtualizerFx?.release() } catch (_: Throwable) {}
         try { loudnessFx?.release() } catch (_: Throwable) {}
-        eq = null
-        boost = null
-        virtualizerFx = null
-        loudnessFx = null
+        eq = null; boost = null; virtualizerFx = null; loudnessFx = null
 
         try {
             val e = Equalizer(0, id)
@@ -424,13 +491,10 @@ object PlayerHolder {
             } else {
                 MoonCore.interpolateEq(eqPreset, n, range[0].toInt(), range[1].toInt())
             }
-            for (b in bands.indices) {
-                e.setBandLevel(b.toShort(), bands[b].toShort())
-            }
+            for (b in bands.indices) e.setBandLevel(b.toShort(), bands[b].toShort())
             e.enabled = true
             eq = e
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
 
         try {
             val bb = BassBoost(0, id)
@@ -439,8 +503,7 @@ object PlayerHolder {
                 bb.enabled = boostStrength > 0
             }
             boost = bb
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
 
         try {
             @Suppress("DEPRECATION")
@@ -450,8 +513,7 @@ object PlayerHolder {
                 virt.enabled = virtualizerStrength > 0
             }
             virtualizerFx = virt
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
 
         try {
             val le = LoudnessEnhancer(id)
@@ -459,8 +521,7 @@ object PlayerHolder {
             le.setTargetGain(targetMb)
             le.enabled = targetMb > 0
             loudnessFx = le
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
 
         applyLoudnessAndReplayGain()
     }

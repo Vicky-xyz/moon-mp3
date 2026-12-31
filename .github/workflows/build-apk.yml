@@ -33,7 +33,9 @@ jobs:
         run: cargo test
 
       - name: Install prebuilt cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Build moon-core JNI libraries
         working-directory: MoonAndroid/moon-core
