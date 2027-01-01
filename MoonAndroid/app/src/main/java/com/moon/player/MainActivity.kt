@@ -71,6 +71,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -162,6 +164,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.moon.player.online.OnlineExplorePane
+import com.moon.player.ui.components.SlidingFrameTabs
 import kotlin.math.sqrt
 
 class MainActivity : ComponentActivity() {
@@ -202,24 +206,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-class PlayerUi(private val p: ExoPlayer) : Player.Listener {
-    var mediaId by mutableStateOf<String?>(p.currentMediaItem?.mediaId)
-    var playing by mutableStateOf(p.isPlaying)
-    var shuffle by mutableStateOf(p.shuffleModeEnabled)
-    var repeat by mutableIntStateOf(p.repeatMode)
-    var speed by mutableFloatStateOf(p.playbackParameters.speed)
-    var ended by mutableStateOf(p.playbackState == Player.STATE_ENDED)
-
-    init { p.addListener(this) }
-
-    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { mediaId = mediaItem?.mediaId }
-    override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { shuffle = shuffleModeEnabled }
-    override fun onRepeatModeChanged(repeatMode: Int) { repeat = repeatMode }
-    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) { speed = playbackParameters.speed }
-    override fun onPlaybackStateChanged(playbackState: Int) { ended = playbackState == Player.STATE_ENDED }
-    fun dispose() { p.removeListener(this) }
-}
 
 private enum class Sheet { None, Settings, Sound, Sleep, Lyrics, Queue, Info, Stats, Blacklist }
 
@@ -257,6 +243,8 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
     }
 
     var songs by remember { mutableStateOf(Library.load(ctx)) }
+    var onlineTracks by remember { mutableStateOf<List<Song>>(emptyList()) }
+    val pagerState = rememberPagerState(pageCount = { 2 })
     var query by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var playlists by remember { mutableStateOf(Library.loadPlaylists(ctx)) }
@@ -301,7 +289,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
     val ui = remember { PlayerUi(player) }
     DisposableEffect(Unit) { onDispose { ui.dispose() } }
 
-    val current = songs.firstOrNull { it.uri == ui.mediaId }
+    val current = songs.firstOrNull { it.uri == ui.mediaId } ?: onlineTracks.firstOrNull { it.uri == ui.mediaId }
 
     LaunchedEffect(trackLoading, current?.uri) {
         if (trackLoading) {
@@ -427,7 +415,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
     val showFoldersRow = folderList.isNotEmpty() && !isGroupedView
     val showBatchBar = selectedUris.isNotEmpty()
     val libraryHeaderCount = 3 + (if (showSearchBar) 1 else 0) + (if (showBatchBar) 1 else 0) + (if (showFoldersRow) 1 else 0)
-    val headerCount = if (isWide) libraryHeaderCount else (3 + libraryHeaderCount)
+    val headerCount = if (isWide) libraryHeaderCount else (2 + libraryHeaderCount)
 
     val alphaIndex = remember(visible, settings.sort) {
         val map = LinkedHashMap<Char, Int>()
@@ -887,7 +875,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
             toastOn = false
         }
     }
-    val showMini by remember(isWide) { derivedStateOf { !isWide && listState.firstVisibleItemIndex >= 2 } }
+    val showMini by remember(isWide) { derivedStateOf { !isWide && (pagerState.currentPage == 1 || listState.firstVisibleItemIndex >= 2) } }
     val activeLine = remember(pos, lyrics, settings.lyricOffsetMs) {
         val adj = pos + settings.lyricOffsetMs
         lyrics.indexOfLast { it.timeMs in 0..adj }
@@ -1572,7 +1560,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
             )
 
             if (isWide) {
-                // Landscape / Tablet 2-Pane Layout
+                // Landscape / Tablet 2-Pane Layout with Sliding Frame (Library <-> Online)
                 Row(
                     Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -1589,27 +1577,99 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                         NowPlayingCard()
                         ControlsCard()
                     }
-                    LazyColumn(
-                        Modifier.weight(0.56f).fillMaxHeight(),
-                        state = listState,
-                        contentPadding = PaddingValues(top = 10.dp, bottom = 36.dp + navBottom),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Column(
+                        Modifier.weight(0.56f).fillMaxHeight().padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        libraryItems()
+                        SlidingFrameTabs(
+                            currentPage = pagerState.currentPage,
+                            pal = pal,
+                            onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } }
+                        )
+                        HorizontalPager(state = pagerState, modifier = Modifier.weight(1f).fillMaxWidth()) { pg ->
+                            if (pg == 0) {
+                                LazyColumn(
+                                    Modifier.fillMaxSize(),
+                                    state = listState,
+                                    contentPadding = PaddingValues(top = 4.dp, bottom = 36.dp + navBottom),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    libraryItems()
+                                }
+                            } else {
+                                OnlineExplorePane(
+                                    pal = pal,
+                                    currentUri = ui.mediaId,
+                                    results = onlineTracks,
+                                    onResults = { onlineTracks = it },
+                                    onPlayOnline = { list, idx -> startQueue(list, idx) },
+                                    onQueueOnline = { s ->
+                                        if (player.mediaItemCount > 0) {
+                                            player.addMediaItem(s.toMediaItem())
+                                            showToast("Added to queue: ${s.title}")
+                                        } else {
+                                            startQueue(listOf(s), 0)
+                                        }
+                                    },
+                                    onCachedToLibrary = { s ->
+                                        if (songs.none { it.uri == s.uri }) persist(listOf(s) + songs)
+                                        showToast("Cached offline: ${s.title}")
+                                    },
+                                    bottomPadding = 36.dp + navBottom
+                                )
+                            }
+                        }
                     }
                 }
             } else {
-                // Portrait Single-Pane Layout
-                LazyColumn(
-                    Modifier.fillMaxSize().statusBarsPadding(),
-                    state = listState,
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 100.dp + navBottom),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    item { TopBar() }
-                    item { NowPlayingCard() }
-                    item { ControlsCard() }
-                    libraryItems()
+                // Portrait Sliding Frame Layout (Library <-> Online)
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TopBar()
+                        SlidingFrameTabs(
+                            currentPage = pagerState.currentPage,
+                            pal = pal,
+                            onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } }
+                        )
+                    }
+                    HorizontalPager(state = pagerState, modifier = Modifier.weight(1f).fillMaxWidth()) { pg ->
+                        if (pg == 0) {
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                state = listState,
+                                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 100.dp + navBottom),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                item { NowPlayingCard() }
+                                item { ControlsCard() }
+                                libraryItems()
+                            }
+                        } else {
+                            OnlineExplorePane(
+                                pal = pal,
+                                currentUri = ui.mediaId,
+                                results = onlineTracks,
+                                onResults = { onlineTracks = it },
+                                onPlayOnline = { list, idx -> startQueue(list, idx) },
+                                onQueueOnline = { s ->
+                                    if (player.mediaItemCount > 0) {
+                                        player.addMediaItem(s.toMediaItem())
+                                        showToast("Added to queue: ${s.title}")
+                                    } else {
+                                        startQueue(listOf(s), 0)
+                                    }
+                                },
+                                onCachedToLibrary = { s ->
+                                    if (songs.none { it.uri == s.uri }) persist(listOf(s) + songs)
+                                    showToast("Cached offline: ${s.title}")
+                                },
+                                bottomPadding = 100.dp + navBottom
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1619,7 +1679,7 @@ fun MoonApp(settings: AppSettings, player: ExoPlayer) {
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (pal.light) 0.16f else 0.5f), Color.Transparent)))
             )
 
-            if (!isGroupedView && visible.size >= 4 && !customizing && !fullscreen && cropSource == null && sheet == Sheet.None) {
+            if (pagerState.currentPage == 0 && !isGroupedView && visible.size >= 4 && !customizing && !fullscreen && cropSource == null && sheet == Sheet.None) {
                 AlphabetJumper(
                     letters = jumperLetters,
                     pal = pal,
